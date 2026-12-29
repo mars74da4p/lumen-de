@@ -9,6 +9,7 @@ mod clock;
 mod logo;
 mod tasks;
 mod watch;
+mod workspaces;
 
 use std::env;
 use std::path::PathBuf;

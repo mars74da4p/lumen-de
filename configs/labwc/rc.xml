@@ -11,6 +11,9 @@
     <adaptiveSync>no</adaptiveSync>
   </core>
 
+  <!-- Четыре рабочих стола для панели задач Lumen (workspace pager). -->
+  <desktops number="4" />
+
   <theme>
     <name>Lumen</name>
     <cornerRadius>10</cornerRadius>

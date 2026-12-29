@@ -1584,6 +1584,7 @@ dependencies = [
  "signal-hook",
  "smol",
  "wayland-client",
+ "wayland-protocols",
  "wayland-protocols-wlr",
 ]
 

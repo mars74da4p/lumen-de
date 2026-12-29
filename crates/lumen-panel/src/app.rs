@@ -20,6 +20,7 @@ use crate::clock;
 use crate::logo::{LumenMark, MARK_SIZE};
 use crate::tasks::{Command as TaskCommand, TaskInfo, TasksHandle};
 use crate::watch;
+use crate::workspaces::{Command as WorkspaceCommand, WorkspaceInfo, WorkspacesHandle};
 
 /// Messages handled by the panel.
 #[to_layer_message(multi)]
@@ -39,6 +40,10 @@ pub enum Message {
     TasksUpdated(Vec<TaskInfo>),
     /// A task button was clicked.
     ActivateTask(u64),
+    /// The workspace list changed.
+    WorkspacesUpdated(Vec<WorkspaceInfo>),
+    /// A workspace button was clicked.
+    ActivateWorkspace(u64),
 }
 
 /// Panel state.
@@ -52,6 +57,8 @@ pub struct Panel {
     windows: Vec<iced::window::Id>,
     tasks_handle: TasksHandle,
     tasks: Vec<TaskInfo>,
+    workspaces_handle: WorkspacesHandle,
+    workspaces: Vec<WorkspaceInfo>,
 }
 
 impl Panel {
@@ -71,6 +78,8 @@ impl Panel {
             windows: Vec::new(),
             tasks_handle: TasksHandle::spawn(),
             tasks: Vec::new(),
+            workspaces_handle: WorkspacesHandle::spawn(),
+            workspaces: Vec::new(),
         }
     }
 
@@ -126,6 +135,14 @@ impl Panel {
             }
             Message::ActivateTask(id) => {
                 self.tasks_handle.send(TaskCommand::Activate(id));
+                Task::none()
+            }
+            Message::WorkspacesUpdated(workspaces) => {
+                self.workspaces = workspaces;
+                Task::none()
+            }
+            Message::ActivateWorkspace(id) => {
+                self.workspaces_handle.send(WorkspaceCommand::Activate(id));
                 Task::none()
             }
             _ => Task::none(),
@@ -253,10 +270,87 @@ impl Panel {
             .padding([2, 12])
             .align_y(Alignment::Center);
 
-        // Task buttons: running windows from wlr-foreign-toplevel-management.
+        // Workspace pager: ext-workspace-v1 workspaces between Start and tasks.
         let mut bar = widget::row![start_button]
             .align_y(Alignment::Center)
             .height(Length::Fill);
+        for (index, workspace) in self.workspaces.iter().enumerate() {
+            let active = workspace.active;
+            let urgent = workspace.urgent;
+            let label_color = if urgent {
+                accent
+            } else if workspace.hidden {
+                Color {
+                    a: 0.55,
+                    ..foreground
+                }
+            } else {
+                foreground
+            };
+            let workspace_content = column![
+                container(
+                    text(workspace_label(workspace, index))
+                        .size(12)
+                        .color(label_color)
+                )
+                .height(Length::Fill)
+                .align_y(Alignment::Center),
+                container(widget::space::horizontal())
+                    .height(2)
+                    .width(Length::Fill)
+                    .style(move |_theme: &Theme| container::Style {
+                        background: active.then_some(Background::Color(accent)),
+                        ..container::Style::default()
+                    }),
+            ];
+            let workspace_id = workspace.id;
+            let workspace_button = button(workspace_content)
+                .width(Length::Fixed(WORKSPACE_BUTTON_WIDTH))
+                .height(Length::Fill)
+                .padding([0, 0])
+                .on_press(Message::ActivateWorkspace(workspace_id))
+                .style(move |_theme: &Theme, status| {
+                    let alpha = match status {
+                        button::Status::Hovered => {
+                            if active {
+                                0.22
+                            } else {
+                                0.10
+                            }
+                        }
+                        button::Status::Pressed => {
+                            if active {
+                                0.26
+                            } else {
+                                0.18
+                            }
+                        }
+                        button::Status::Active | button::Status::Disabled => {
+                            if active {
+                                0.16
+                            } else {
+                                0.0
+                            }
+                        }
+                    };
+                    let background = (alpha > 0.0)
+                        .then_some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, alpha)));
+                    button::Style {
+                        background,
+                        text_color: foreground,
+                        border: Border {
+                            color: Color::TRANSPARENT,
+                            width: 0.0,
+                            radius: 0.0.into(),
+                        },
+                        shadow: Shadow::default(),
+                        snap: true,
+                    }
+                });
+            bar = bar.push(workspace_button);
+        }
+
+        // Task buttons: running windows from wlr-foreign-toplevel-management.
         for task in &self.tasks {
             let active = task.active && !task.minimized;
             let label = task_label(task);
@@ -345,6 +439,10 @@ impl Panel {
             id: self.tasks_handle.id(),
             events: self.tasks_handle.events().clone(),
         };
+        let workspaces_key = WorkspacesSubscription {
+            id: self.workspaces_handle.id(),
+            events: self.workspaces_handle.events().clone(),
+        };
         Subscription::batch([
             Subscription::run(clock_stream),
             Subscription::run_with(self.config_path.clone(), |path: &PathBuf| {
@@ -352,6 +450,7 @@ impl Panel {
             }),
             Subscription::run(signal_stream),
             Subscription::run_with(tasks_key, |key| tasks_stream(key.events.clone())),
+            Subscription::run_with(workspaces_key, |key| workspaces_stream(key.events.clone())),
             iced::event::listen_with(window_event),
         ])
     }
@@ -360,6 +459,8 @@ impl Panel {
 /// Width of a task button in the panel, in logical pixels.
 const TASK_BUTTON_WIDTH: f32 = 180.0;
 const TASK_LABEL_MAX_CHARS: usize = 22;
+const WORKSPACE_BUTTON_WIDTH: f32 = 28.0;
+const WORKSPACE_LABEL_MAX_CHARS: usize = 3;
 
 /// Subscription key carrying the task-list receiver without hashing the channel.
 struct TasksSubscription {
@@ -382,6 +483,40 @@ fn tasks_stream(
         let tasks = events.recv().await.ok()?;
         Some((Message::TasksUpdated(tasks), events))
     })
+}
+
+/// Subscription key carrying the workspace receiver without hashing the channel.
+struct WorkspacesSubscription {
+    id: u64,
+    events: smol::channel::Receiver<Vec<WorkspaceInfo>>,
+}
+
+impl Hash for WorkspacesSubscription {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+    }
+}
+
+fn workspaces_stream(
+    events: smol::channel::Receiver<Vec<WorkspaceInfo>>,
+) -> impl iced::futures::Stream<Item = Message> {
+    use iced::futures::stream::unfold;
+
+    unfold(events, |events| async {
+        let workspaces = events.recv().await.ok()?;
+        Some((Message::WorkspacesUpdated(workspaces), events))
+    })
+}
+
+fn workspace_label(workspace: &WorkspaceInfo, index: usize) -> String {
+    let name_chars = workspace.name.chars().count();
+    if (1..=WORKSPACE_LABEL_MAX_CHARS).contains(&name_chars) {
+        workspace.name.clone()
+    } else {
+        // Default labwc names are localized and long ("Workspace 1",
+        // "Рабочее пространство 1"); show the position instead.
+        (index + 1).to_string()
+    }
 }
 
 fn task_label(task: &TaskInfo) -> String {
@@ -522,5 +657,30 @@ mod tests {
         let label = task_label(&long);
         assert_eq!(label.chars().count(), TASK_LABEL_MAX_CHARS);
         assert!(label.ends_with('…'));
+    }
+
+    #[test]
+    fn workspace_label_falls_back_and_truncates() {
+        let unnamed = WorkspaceInfo {
+            id: 7,
+            name: String::new(),
+            active: false,
+            urgent: false,
+            hidden: false,
+        };
+        assert_eq!(workspace_label(&unnamed, 0), "1");
+        assert_eq!(workspace_label(&unnamed, 9), "10");
+
+        let short = WorkspaceInfo {
+            name: "web".to_string(),
+            ..unnamed
+        };
+        assert_eq!(workspace_label(&short, 0), "web");
+
+        let long = WorkspaceInfo {
+            name: "Рабочее пространство 1".to_string(),
+            ..unnamed
+        };
+        assert_eq!(workspace_label(&long, 2), "3");
     }
 }
