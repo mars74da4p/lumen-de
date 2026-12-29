@@ -45,7 +45,7 @@
 - [x] `configs/lumen/config.toml` — пример конфига оболочки
 - [x] Скрипты: `bootstrap.sh`, `check.sh`, `doctor.sh`, `install-session.sh`
 - [x] CI: fmt + clippy + test + release build
-- [x] Документация: README, ROADMAP, ARCHITECTURE
+- [x] Документация: README, ROADMAP, ARCHITECTURE, STATUS
 - [x] `git init`, первый коммит, remote `origin` на GitHub
 - [x] Создать репозиторий `mars74da4p/lumen-de` и запушить `main`
 
@@ -217,8 +217,8 @@
 
 ## Рабочий процесс
 
-1. Перед задачей прочитать `ROADMAP.md` и нужный раздел `docs/ARCHITECTURE.md`.
+1. Перед задачей прочитать `ROADMAP.md`, `docs/STATUS.md` и нужный раздел `docs/ARCHITECTURE.md`.
 2. Одна сессия / один PR = одна задача из роадмапа.
 3. После кода: `./scripts/check.sh`, затем `cargo run -p lumen-ctl -- doctor`.
 4. Для UI-фаз: замер RSS до/после, скриншот в PR.
-5. Закрыл пункт — обнови чекбокс в `ROADMAP.md`.
+5. Закрыл пункт — обнови чекбокс в `ROADMAP.md` и запись в `docs/STATUS.md`.

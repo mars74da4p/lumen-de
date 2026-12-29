@@ -8,6 +8,9 @@ Cargo.lock.orig
 *.log
 *.tmp
 
+# Local-only handoff/notes (never commit)
+*.local.md
+
 # Editors / IDEs
 .idea/
 .vscode/

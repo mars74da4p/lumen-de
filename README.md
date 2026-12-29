@@ -139,6 +139,7 @@ cargo run -p lumen-ctl -- version           # версия
 
 - [`ROADMAP.md`](ROADMAP.md) — пошаговый план до v0.1
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — компоненты, протоколы, D-Bus, конфиги
+- [`docs/STATUS.md`](docs/STATUS.md) — текущий статус, журнал изменений и следующие шаги
 
 ## Стек
 
