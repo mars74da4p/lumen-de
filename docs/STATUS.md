@@ -196,7 +196,8 @@ multi-output ещё не проводились.
 
 - В `.github/workflows/ci.yml` добавлена установка `libwayland-dev` и `libxkbcommon-dev`:
   без них `smithay-client-toolkit` не находит `xkbcommon.pc` на `ubuntu-latest`.
-- Run `52548970926` (`80d336d`) — success; run `52549730903` (`6d9b9d8`) — success.
+- Run `52548970926` (`80d336d`) — success; run `52549730903` (`6d9b9d8`) — success;
+  run `52552272727` (`5d9809f`, знак Lumen) — success.
 
 ## Как продолжать работу
 
