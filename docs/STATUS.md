@@ -175,7 +175,8 @@ multi-output ещё не проводились.
   «Пуск» живым кликом.
 - CI: в workflow добавлена установка системных зависимостей сборки
   (`libwayland-dev`, `libxkbcommon-dev`) — без них `smithay-client-toolkit` не находит
-  `xkbcommon.pc` на `ubuntu-latest`.
+  `xkbcommon.pc` на `ubuntu-latest`. После исправления run `52548970926` — success
+  (fmt + clippy + test + release build).
 
 ## Как продолжать работу
 
