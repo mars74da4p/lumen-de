@@ -13,7 +13,7 @@ use std::time::Duration;
 use iced::futures::Stream;
 use iced::futures::channel::mpsc as futures_mpsc;
 use iced::futures::stream::unfold;
-use notify::event::Event;
+use notify::event::{Event, EventKind};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use signal_hook::consts::SIGUSR1;
 use signal_hook::iterator::Signals;
@@ -137,14 +137,7 @@ fn build_watcher(
     let mut watcher =
         notify::recommended_watcher(move |result: notify::Result<Event>| match result {
             Ok(event) => {
-                let relevant = event.paths.is_empty()
-                    || event.paths.iter().any(|path| {
-                        path == &config_path
-                            || config_dir
-                                .as_deref()
-                                .is_some_and(|dir| path.starts_with(dir))
-                    });
-                if relevant {
+                if is_relevant_event(&event, &config_path, config_dir.as_deref()) {
                     let _ = event_tx.send(());
                 }
             }
@@ -153,4 +146,58 @@ fn build_watcher(
 
     watcher.watch(target, RecursiveMode::NonRecursive)?;
     Ok(watcher)
+}
+
+/// Returns whether a watcher event should trigger a config reload.
+///
+/// Reading the config triggers access events as well; reacting to those would
+/// reload the config in a loop. Only changes to the config file itself, or the
+/// moment its directory appears, matter.
+fn is_relevant_event(event: &Event, config_path: &Path, config_dir: Option<&Path>) -> bool {
+    if matches!(event.kind, EventKind::Access(_)) {
+        return false;
+    }
+    event.paths.is_empty()
+        || event
+            .paths
+            .iter()
+            .any(|path| path == config_path || config_dir.is_some_and(|dir| path == dir))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use notify::event::{AccessKind, AccessMode, CreateKind, ModifyKind};
+
+    fn event(kind: EventKind, path: &str) -> Event {
+        Event::new(kind).add_path(PathBuf::from(path))
+    }
+
+    #[test]
+    fn ignores_access_events_to_avoid_reload_loop() {
+        let config = Path::new("/tmp/lumen/config.toml");
+        let dir = Path::new("/tmp/lumen");
+        let read = event(
+            EventKind::Access(AccessKind::Close(AccessMode::Read)),
+            "/tmp/lumen/config.toml",
+        );
+        let open = event(
+            EventKind::Access(AccessKind::Open(AccessMode::Any)),
+            "/tmp/lumen/config.toml",
+        );
+        assert!(!is_relevant_event(&read, config, Some(dir)));
+        assert!(!is_relevant_event(&open, config, Some(dir)));
+    }
+
+    #[test]
+    fn accepts_config_changes_and_directory_creation() {
+        let config = Path::new("/tmp/lumen/config.toml");
+        let dir = Path::new("/tmp/lumen");
+        let modify = event(EventKind::Modify(ModifyKind::Any), "/tmp/lumen/config.toml");
+        let create_dir = event(EventKind::Create(CreateKind::Folder), "/tmp/lumen");
+        let other = event(EventKind::Modify(ModifyKind::Any), "/tmp/lumen/other.txt");
+        assert!(is_relevant_event(&modify, config, Some(dir)));
+        assert!(is_relevant_event(&create_dir, config, Some(dir)));
+        assert!(!is_relevant_event(&other, config, Some(dir)));
+    }
 }

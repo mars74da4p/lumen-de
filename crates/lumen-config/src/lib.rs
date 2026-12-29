@@ -88,13 +88,13 @@ impl Default for WidgetsConfig {
     fn default() -> Self {
         Self {
             left: vec!["launcher".into(), "workspaces".into(), "tasks".into()],
-            center: vec!["clock".into()],
+            // Windows 10-style taskbar: the clock lives in the right tray.
+            center: Vec::new(),
             right: vec![
-                "tray".into(),
                 "network".into(),
                 "volume".into(),
                 "battery".into(),
-                "power".into(),
+                "clock".into(),
             ],
         }
     }
@@ -267,7 +267,15 @@ mod tests {
         assert_eq!(config.panel.accent, Rgb::new(0x00, 0x78, 0xd7));
         assert_eq!(config.panel.clock.format, "%H:%M");
         assert_eq!(config.panel.clock.date_format, "%d.%m.%Y");
-        assert_eq!(config.panel.widgets.center, vec!["clock"]);
+        assert!(config.panel.widgets.center.is_empty());
+        assert_eq!(
+            config.panel.widgets.left,
+            vec!["launcher", "workspaces", "tasks"]
+        );
+        assert_eq!(
+            config.panel.widgets.right,
+            vec!["network", "volume", "battery", "clock"]
+        );
     }
 
     #[test]

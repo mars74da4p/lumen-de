@@ -1,0 +1,185 @@
+//! Small status icons drawn on the panel canvas (16×16 design grid).
+
+use iced::widget::canvas::{self, Frame, Geometry, LineCap, LineJoin, Path, Stroke, path};
+use iced::{Color, Point, Radians, Rectangle, Renderer, Size, Theme, mouse};
+use std::f32::consts::PI;
+
+use crate::status::{BatteryState, NetworkKind};
+
+/// Design grid size and rendered size of status icons, in logical pixels.
+pub const ICON_SIZE: f32 = 16.0;
+
+/// Kind of icon to draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IconKind {
+    /// Battery with fill proportional to `percent`.
+    Battery {
+        /// Charge percentage (0–100).
+        percent: u8,
+        /// Charging state.
+        state: BatteryState,
+    },
+    /// Speaker with waves (or a cross when muted).
+    Volume {
+        /// True when the sink is muted.
+        muted: bool,
+    },
+    /// Wi-Fi arcs, an Ethernet monitor, or a generic connection.
+    Network {
+        /// Active connection kind.
+        kind: NetworkKind,
+        /// Wi-Fi signal strength (0–100), if known.
+        strength: Option<u8>,
+    },
+}
+
+/// A canvas program that draws a status icon in a single colour.
+#[derive(Debug, Clone, Copy)]
+pub struct StatusIcon {
+    kind: IconKind,
+    color: Color,
+}
+
+impl StatusIcon {
+    /// Creates an icon of `kind` drawn with `color`.
+    #[must_use]
+    pub const fn new(kind: IconKind, color: Color) -> Self {
+        Self { kind, color }
+    }
+}
+
+impl<Message> canvas::Program<Message> for StatusIcon {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let size = bounds.width.min(bounds.height);
+        if size <= 0.0 {
+            return Vec::new();
+        }
+        let scale = size / ICON_SIZE;
+        let offset = Point::new((bounds.width - size) / 2.0, (bounds.height - size) / 2.0);
+        let p = |x: f32, y: f32| Point::new(offset.x + x * scale, offset.y + y * scale);
+        let mut frame = Frame::new(renderer, bounds.size());
+        let stroke = Stroke {
+            width: 1.3 * scale,
+            style: self.color.into(),
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Stroke::default()
+        };
+
+        match self.kind {
+            IconKind::Battery { percent, state } => {
+                let _ = state;
+                let body = Path::rectangle(p(1.8, 4.5), Size::new(11.2 * scale, 7.0 * scale));
+                frame.stroke(&body, stroke);
+                frame.fill_rectangle(
+                    p(13.3, 6.8),
+                    Size::new(1.5 * scale, 2.4 * scale),
+                    self.color,
+                );
+                let fill_w = battery_fill_width(percent) * scale;
+                if fill_w > 0.0 {
+                    frame.fill_rectangle(p(2.9, 5.6), Size::new(fill_w, 4.8 * scale), self.color);
+                }
+            }
+            IconKind::Volume { muted } => {
+                let speaker = Path::new(|builder| {
+                    builder.move_to(p(1.8, 6.2));
+                    builder.line_to(p(4.6, 6.2));
+                    builder.line_to(p(8.0, 3.4));
+                    builder.line_to(p(8.0, 12.6));
+                    builder.line_to(p(4.6, 9.8));
+                    builder.line_to(p(1.8, 9.8));
+                    builder.close();
+                });
+                frame.fill(&speaker, self.color);
+                if muted {
+                    let cross_a = Path::line(p(10.2, 5.8), p(14.0, 9.6));
+                    let cross_b = Path::line(p(14.0, 5.8), p(10.2, 9.6));
+                    frame.stroke(&cross_a, stroke);
+                    frame.stroke(&cross_b, stroke);
+                } else {
+                    for radius in [2.6_f32, 4.6] {
+                        let arc = Path::new(|builder| {
+                            builder.arc(path::Arc {
+                                center: p(8.2, 8.0),
+                                radius: radius * scale,
+                                start_angle: Radians(-PI / 4.0),
+                                end_angle: Radians(PI / 4.0),
+                            });
+                        });
+                        frame.stroke(&arc, stroke);
+                    }
+                }
+            }
+            IconKind::Network { kind, strength } => match kind {
+                NetworkKind::Wifi => {
+                    let arcs = wifi_arc_count(strength);
+                    for index in 0..arcs {
+                        let radius = (2.5 + index as f32 * 2.6) * scale;
+                        let arc = Path::new(|builder| {
+                            builder.arc(path::Arc {
+                                center: p(8.0, 12.2),
+                                radius,
+                                start_angle: Radians(1.25 * PI),
+                                end_angle: Radians(1.75 * PI),
+                            });
+                        });
+                        frame.stroke(&arc, stroke);
+                    }
+                    frame.fill(&Path::circle(p(8.0, 12.2), 1.1 * scale), self.color);
+                }
+                NetworkKind::Ethernet | NetworkKind::Other => {
+                    let screen = Path::rectangle(p(1.6, 3.2), Size::new(12.8 * scale, 8.2 * scale));
+                    frame.stroke(&screen, stroke);
+                    let stand = Path::line(p(8.0, 11.4), p(8.0, 13.4));
+                    let base = Path::line(p(5.4, 13.4), p(10.6, 13.4));
+                    frame.stroke(&stand, stroke);
+                    frame.stroke(&base, stroke);
+                }
+            },
+        }
+
+        vec![frame.into_geometry()]
+    }
+}
+
+fn battery_fill_width(percent: u8) -> f32 {
+    9.2 * f32::from(percent.min(100)) / 100.0
+}
+
+fn wifi_arc_count(strength: Option<u8>) -> usize {
+    match strength {
+        Some(value) => 1 + (usize::from(value.min(100)) * 3 / 100).min(2),
+        None => 3,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn battery_fill_scales_with_percent() {
+        assert_eq!(battery_fill_width(0), 0.0);
+        assert!((battery_fill_width(100) - 9.2).abs() < f32::EPSILON);
+        assert!((battery_fill_width(50) - 4.6).abs() < 1e-4);
+        assert!((battery_fill_width(250) - 9.2).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn wifi_arc_count_follows_strength() {
+        assert_eq!(wifi_arc_count(None), 3);
+        assert_eq!(wifi_arc_count(Some(0)), 1);
+        assert_eq!(wifi_arc_count(Some(50)), 2);
+        assert_eq!(wifi_arc_count(Some(100)), 3);
+    }
+}

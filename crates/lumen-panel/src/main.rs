@@ -6,7 +6,9 @@
 
 mod app;
 mod clock;
+mod icons;
 mod logo;
+mod status;
 mod tasks;
 mod watch;
 mod workspaces;

@@ -17,7 +17,9 @@ use iced_layershell::to_layer_message;
 use lumen_config::{Config, PanelPosition, Rgb};
 
 use crate::clock;
+use crate::icons::{ICON_SIZE, IconKind, StatusIcon};
 use crate::logo::{LumenMark, MARK_SIZE};
+use crate::status::{BatteryInfo, NetworkInfo, StatusHandle, StatusUpdate, VolumeInfo};
 use crate::tasks::{Command as TaskCommand, TaskInfo, TasksHandle};
 use crate::watch;
 use crate::workspaces::{Command as WorkspaceCommand, WorkspaceInfo, WorkspacesHandle};
@@ -44,6 +46,8 @@ pub enum Message {
     WorkspacesUpdated(Vec<WorkspaceInfo>),
     /// A workspace button was clicked.
     ActivateWorkspace(u64),
+    /// A system status source reported a new snapshot.
+    StatusUpdated(StatusUpdate),
 }
 
 /// Panel state.
@@ -59,6 +63,10 @@ pub struct Panel {
     tasks: Vec<TaskInfo>,
     workspaces_handle: WorkspacesHandle,
     workspaces: Vec<WorkspaceInfo>,
+    status_handle: StatusHandle,
+    battery: Option<BatteryInfo>,
+    network: Option<NetworkInfo>,
+    volume: Option<VolumeInfo>,
 }
 
 impl Panel {
@@ -80,6 +88,10 @@ impl Panel {
             tasks: Vec::new(),
             workspaces_handle: WorkspacesHandle::spawn(),
             workspaces: Vec::new(),
+            status_handle: StatusHandle::spawn(),
+            battery: None,
+            network: None,
+            volume: None,
         }
     }
 
@@ -143,6 +155,14 @@ impl Panel {
             }
             Message::ActivateWorkspace(id) => {
                 self.workspaces_handle.send(WorkspaceCommand::Activate(id));
+                Task::none()
+            }
+            Message::StatusUpdated(update) => {
+                match update {
+                    StatusUpdate::Battery(info) => self.battery = info,
+                    StatusUpdate::Network(info) => self.network = info,
+                    StatusUpdate::Volume(info) => self.volume = info,
+                }
                 Task::none()
             }
             _ => Task::none(),
@@ -228,207 +248,121 @@ impl Panel {
             snap: true,
         };
 
-        let mark = canvas(LumenMark::new(accent))
-            .width(Length::Fixed(MARK_SIZE))
-            .height(Length::Fixed(MARK_SIZE));
-        let start_logo = container(mark)
+        // Windows 10-like taskbar: flat dark bar with widgets arranged into
+        // left, center and right zones from `[panel.widgets]`.
+        let left = self.zone(&panel.widgets.left, foreground, accent, Alignment::Start);
+        let center = self.zone(&panel.widgets.center, foreground, accent, Alignment::Center);
+        let right = self.zone(&panel.widgets.right, foreground, accent, Alignment::End);
+        let center_slot = container(center)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center);
+        let right_slot = container(right)
+            .padding([0, 12])
             .height(Length::Fill)
             .align_y(Alignment::Center);
-
-        let start_button = button(start_logo)
-            .padding([0, 16])
-            .height(Length::Fill)
-            .on_press(Message::Launch)
-            .style(move |_theme: &Theme, status| button::Style {
-                background: match status {
-                    button::Status::Hovered => {
-                        Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.10)))
-                    }
-                    button::Status::Pressed => {
-                        Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.18)))
-                    }
-                    button::Status::Active | button::Status::Disabled => None,
-                },
-                text_color: foreground,
-                border: Border {
-                    color: Color::TRANSPARENT,
-                    width: 0.0,
-                    radius: 0.0.into(),
-                },
-                shadow: Shadow::default(),
-                snap: true,
-            });
-
-        let mut tray_clock = column![text(self.clock_text.as_str()).size(12).color(foreground)]
-            .spacing(0)
-            .align_x(Alignment::End);
-        if let Some(date) = &self.date_text {
-            tray_clock = tray_clock.push(text(date.as_str()).size(12).color(foreground));
-        }
-        let tray = container(tray_clock)
-            .height(Length::Fill)
-            .padding([2, 12])
-            .align_y(Alignment::Center);
-
-        // Workspace pager: ext-workspace-v1 workspaces between Start and tasks.
-        let mut bar = widget::row![start_button]
+        let content = widget::row![left, center_slot, right_slot]
             .align_y(Alignment::Center)
             .height(Length::Fill);
-        for (index, workspace) in self.workspaces.iter().enumerate() {
-            let active = workspace.active;
-            let urgent = workspace.urgent;
-            let label_color = if urgent {
-                accent
-            } else if workspace.hidden {
-                Color {
-                    a: 0.55,
-                    ..foreground
-                }
-            } else {
-                foreground
-            };
-            let workspace_content = column![
-                container(
-                    text(workspace_label(workspace, index))
-                        .size(12)
-                        .color(label_color)
-                )
-                .height(Length::Fill)
-                .align_y(Alignment::Center),
-                container(widget::space::horizontal())
-                    .height(2)
-                    .width(Length::Fill)
-                    .style(move |_theme: &Theme| container::Style {
-                        background: active.then_some(Background::Color(accent)),
-                        ..container::Style::default()
-                    }),
-            ];
-            let workspace_id = workspace.id;
-            let workspace_button = button(workspace_content)
-                .width(Length::Fixed(WORKSPACE_BUTTON_WIDTH))
-                .height(Length::Fill)
-                .padding([0, 0])
-                .on_press(Message::ActivateWorkspace(workspace_id))
-                .style(move |_theme: &Theme, status| {
-                    let alpha = match status {
-                        button::Status::Hovered => {
-                            if active {
-                                0.22
-                            } else {
-                                0.10
-                            }
-                        }
-                        button::Status::Pressed => {
-                            if active {
-                                0.26
-                            } else {
-                                0.18
-                            }
-                        }
-                        button::Status::Active | button::Status::Disabled => {
-                            if active {
-                                0.16
-                            } else {
-                                0.0
-                            }
-                        }
-                    };
-                    let background = (alpha > 0.0)
-                        .then_some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, alpha)));
-                    button::Style {
-                        background,
-                        text_color: foreground,
-                        border: Border {
-                            color: Color::TRANSPARENT,
-                            width: 0.0,
-                            radius: 0.0.into(),
-                        },
-                        shadow: Shadow::default(),
-                        snap: true,
-                    }
-                });
-            bar = bar.push(workspace_button);
-        }
-
-        // Task buttons: running windows from wlr-foreign-toplevel-management.
-        for task in &self.tasks {
-            let active = task.active && !task.minimized;
-            let label = task_label(task);
-            let label_color = if task.minimized && !active {
-                Color {
-                    a: 0.65,
-                    ..foreground
-                }
-            } else {
-                foreground
-            };
-            let task_content = column![
-                container(text(label).size(12).color(label_color))
-                    .height(Length::Fill)
-                    .align_y(Alignment::Center),
-                container(widget::space::horizontal())
-                    .height(2)
-                    .width(Length::Fill)
-                    .style(move |_theme: &Theme| container::Style {
-                        background: active.then_some(Background::Color(accent)),
-                        ..container::Style::default()
-                    }),
-            ];
-            let task_id = task.id;
-            let task_button = button(task_content)
-                .width(Length::Fixed(TASK_BUTTON_WIDTH))
-                .height(Length::Fill)
-                .padding([0, 10])
-                .on_press(Message::ActivateTask(task_id))
-                .style(move |_theme: &Theme, status| {
-                    let alpha = match status {
-                        button::Status::Hovered => {
-                            if active {
-                                0.22
-                            } else {
-                                0.10
-                            }
-                        }
-                        button::Status::Pressed => {
-                            if active {
-                                0.26
-                            } else {
-                                0.18
-                            }
-                        }
-                        button::Status::Active | button::Status::Disabled => {
-                            if active {
-                                0.16
-                            } else {
-                                0.0
-                            }
-                        }
-                    };
-                    let background = (alpha > 0.0)
-                        .then_some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, alpha)));
-                    button::Style {
-                        background,
-                        text_color: foreground,
-                        border: Border {
-                            color: Color::TRANSPARENT,
-                            width: 0.0,
-                            radius: 0.0.into(),
-                        },
-                        shadow: Shadow::default(),
-                        snap: true,
-                    }
-                });
-            bar = bar.push(task_button);
-        }
-
-        let content = bar
-            .push(container(widget::space::horizontal()).width(Length::Fill))
-            .push(tray);
 
         container(content)
             .width(Length::Fill)
             .height(Length::Fill)
             .style(panel_style)
+            .into()
+    }
+
+    /// Builds a row of the named widgets for one panel zone.
+    fn zone<'a>(
+        &'a self,
+        names: &[String],
+        foreground: Color,
+        accent: Color,
+        clock_align: Alignment,
+    ) -> iced::widget::Row<'a, Message> {
+        let mut row = widget::row![]
+            .align_y(Alignment::Center)
+            .height(Length::Fill);
+        for name in names {
+            match name.as_str() {
+                "launcher" => row = row.push(start_button(accent, foreground)),
+                "workspaces" => {
+                    for (index, workspace) in self.workspaces.iter().enumerate() {
+                        row = row.push(workspace_button(workspace, index, foreground, accent));
+                    }
+                }
+                "tasks" => {
+                    for task in &self.tasks {
+                        row = row.push(task_button(task, foreground, accent));
+                    }
+                }
+                "clock" => row = row.push(self.clock_widget(foreground, clock_align)),
+                "network" => {
+                    if let Some(network) = &self.network {
+                        row = row.push(status_pill(
+                            status_icon(
+                                IconKind::Network {
+                                    kind: network.kind,
+                                    strength: network.strength,
+                                },
+                                foreground,
+                            ),
+                            None,
+                            foreground,
+                        ));
+                    }
+                }
+                "volume" => {
+                    if let Some(volume) = &self.volume {
+                        let label = (!volume.muted && volume.percent != 100)
+                            .then(|| format!("{}%", volume.percent));
+                        row = row.push(status_pill(
+                            status_icon(
+                                IconKind::Volume {
+                                    muted: volume.muted,
+                                },
+                                foreground,
+                            ),
+                            label,
+                            foreground,
+                        ));
+                    }
+                }
+                "battery" => {
+                    if let Some(battery) = &self.battery {
+                        row = row.push(status_pill(
+                            status_icon(
+                                IconKind::Battery {
+                                    percent: battery.percent,
+                                    state: battery.state,
+                                },
+                                foreground,
+                            ),
+                            Some(format!("{}%", battery.percent)),
+                            foreground,
+                        ));
+                    }
+                }
+                // Unknown widget names are ignored so configs can carry
+                // entries for future panel components.
+                _ => {}
+            }
+        }
+        row
+    }
+
+    fn clock_widget(&self, foreground: Color, align: Alignment) -> Element<'_, Message> {
+        let mut clock = column![text(self.clock_text.as_str()).size(12).color(foreground)]
+            .spacing(0)
+            .align_x(align);
+        if let Some(date) = &self.date_text {
+            clock = clock.push(text(date.as_str()).size(12).color(foreground));
+        }
+        container(clock)
+            .height(Length::Fill)
+            .padding([2, 12])
+            .align_y(Alignment::Center)
             .into()
     }
 
@@ -443,6 +377,10 @@ impl Panel {
             id: self.workspaces_handle.id(),
             events: self.workspaces_handle.events().clone(),
         };
+        let status_key = StatusSubscription {
+            id: self.status_handle.id(),
+            events: self.status_handle.events().clone(),
+        };
         Subscription::batch([
             Subscription::run(clock_stream),
             Subscription::run_with(self.config_path.clone(), |path: &PathBuf| {
@@ -451,6 +389,7 @@ impl Panel {
             Subscription::run(signal_stream),
             Subscription::run_with(tasks_key, |key| tasks_stream(key.events.clone())),
             Subscription::run_with(workspaces_key, |key| workspaces_stream(key.events.clone())),
+            Subscription::run_with(status_key, |key| status_stream(key.events.clone())),
             iced::event::listen_with(window_event),
         ])
     }
@@ -506,6 +445,205 @@ fn workspaces_stream(
         let workspaces = events.recv().await.ok()?;
         Some((Message::WorkspacesUpdated(workspaces), events))
     })
+}
+
+/// Subscription key carrying the status receiver without hashing the channel.
+struct StatusSubscription {
+    id: u64,
+    events: smol::channel::Receiver<StatusUpdate>,
+}
+
+impl Hash for StatusSubscription {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+    }
+}
+
+fn status_stream(
+    events: smol::channel::Receiver<StatusUpdate>,
+) -> impl iced::futures::Stream<Item = Message> {
+    use iced::futures::stream::unfold;
+
+    unfold(events, |events| async {
+        let update = events.recv().await.ok()?;
+        Some((Message::StatusUpdated(update), events))
+    })
+}
+
+fn start_button(accent: Color, foreground: Color) -> Element<'static, Message> {
+    let mark = canvas(LumenMark::new(accent))
+        .width(Length::Fixed(MARK_SIZE))
+        .height(Length::Fixed(MARK_SIZE));
+    let start_logo = container(mark)
+        .height(Length::Fill)
+        .align_y(Alignment::Center);
+
+    button(start_logo)
+        .padding([0, 16])
+        .height(Length::Fill)
+        .on_press(Message::Launch)
+        .style(move |_theme: &Theme, status| button::Style {
+            background: match status {
+                button::Status::Hovered => {
+                    Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.10)))
+                }
+                button::Status::Pressed => {
+                    Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.18)))
+                }
+                button::Status::Active | button::Status::Disabled => None,
+            },
+            text_color: foreground,
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 0.0.into(),
+            },
+            shadow: Shadow::default(),
+            snap: true,
+        })
+        .into()
+}
+
+fn bar_button_style(
+    active: bool,
+    foreground: Color,
+) -> impl Fn(&Theme, button::Status) -> button::Style + Copy {
+    move |_theme: &Theme, status| {
+        let alpha = match status {
+            button::Status::Hovered => {
+                if active {
+                    0.22
+                } else {
+                    0.10
+                }
+            }
+            button::Status::Pressed => {
+                if active {
+                    0.26
+                } else {
+                    0.18
+                }
+            }
+            button::Status::Active | button::Status::Disabled => {
+                if active {
+                    0.16
+                } else {
+                    0.0
+                }
+            }
+        };
+        let background =
+            (alpha > 0.0).then_some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, alpha)));
+        button::Style {
+            background,
+            text_color: foreground,
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 0.0.into(),
+            },
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+fn workspace_button(
+    workspace: &WorkspaceInfo,
+    index: usize,
+    foreground: Color,
+    accent: Color,
+) -> Element<'static, Message> {
+    let active = workspace.active;
+    let label_color = if workspace.urgent {
+        accent
+    } else if workspace.hidden {
+        Color {
+            a: 0.55,
+            ..foreground
+        }
+    } else {
+        foreground
+    };
+    let content = column![
+        container(
+            text(workspace_label(workspace, index))
+                .size(12)
+                .color(label_color)
+        )
+        .height(Length::Fill)
+        .align_y(Alignment::Center),
+        container(widget::space::horizontal())
+            .height(2)
+            .width(Length::Fill)
+            .style(move |_theme: &Theme| container::Style {
+                background: active.then_some(Background::Color(accent)),
+                ..container::Style::default()
+            }),
+    ];
+    let id = workspace.id;
+    button(content)
+        .width(Length::Fixed(WORKSPACE_BUTTON_WIDTH))
+        .height(Length::Fill)
+        .padding([0, 0])
+        .on_press(Message::ActivateWorkspace(id))
+        .style(bar_button_style(active, foreground))
+        .into()
+}
+
+fn task_button(task: &TaskInfo, foreground: Color, accent: Color) -> Element<'static, Message> {
+    let active = task.active && !task.minimized;
+    let label_color = if task.minimized && !active {
+        Color {
+            a: 0.65,
+            ..foreground
+        }
+    } else {
+        foreground
+    };
+    let content = column![
+        container(text(task_label(task)).size(12).color(label_color))
+            .height(Length::Fill)
+            .align_y(Alignment::Center),
+        container(widget::space::horizontal())
+            .height(2)
+            .width(Length::Fill)
+            .style(move |_theme: &Theme| container::Style {
+                background: active.then_some(Background::Color(accent)),
+                ..container::Style::default()
+            }),
+    ];
+    let id = task.id;
+    button(content)
+        .width(Length::Fixed(TASK_BUTTON_WIDTH))
+        .height(Length::Fill)
+        .padding([0, 10])
+        .on_press(Message::ActivateTask(id))
+        .style(bar_button_style(active, foreground))
+        .into()
+}
+
+fn status_pill<'a>(
+    icon: Element<'a, Message>,
+    label: Option<String>,
+    foreground: Color,
+) -> Element<'a, Message> {
+    let mut content = widget::row![icon].spacing(5).align_y(Alignment::Center);
+    if let Some(label) = label {
+        content = content.push(text(label).size(12).color(foreground));
+    }
+    container(content)
+        .padding([0, 4])
+        .height(Length::Fill)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+fn status_icon(kind: IconKind, color: Color) -> Element<'static, Message> {
+    canvas(StatusIcon::new(kind, color))
+        .width(Length::Fixed(ICON_SIZE))
+        .height(Length::Fixed(ICON_SIZE))
+        .into()
 }
 
 fn workspace_label(workspace: &WorkspaceInfo, index: usize) -> String {
