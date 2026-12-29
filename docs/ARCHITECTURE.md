@@ -45,7 +45,7 @@
 | `lumen-config` | lib | 1 | схема и загрузка `config.toml` (serde + toml, лимит 256 КиБ, ошибки без паник) | — |
 | `lumen-ctl` | bin | 0 | диагностика (`doctor`), `version`, позже `status/reload` | CLI |
 | `lumen-session` | bin | 1 (v0), 6 | запуск компонентов, restart с backoff, env, логи, D-Bus activation | Wayland env, D-Bus |
-| `lumen-panel` | bin | 1–2, 5 | панель в стиле Windows 10: «Пуск», часы/дата, hot reload; позже задачи, батарея, звук, сеть, трей | layer-shell, inotify, `SIGUSR1`, foreign-toplevel, SNI, UPower, NM, PipeWire |
+| `lumen-panel` | bin | 1–2, 5 | панель в стиле Windows 10: «Пуск», часы/дата, задачи (foreign-toplevel), hot reload; позже рабочие столы, батарея, звук, сеть, трей | layer-shell на каждом выходе, inotify, `SIGUSR1`, `wlr-foreign-toplevel-management`, SNI, UPower, NM, PipeWire |
 | `lumen-launcher` | bin | 3 | запуск `.desktop`, поиск, иконки | layer-shell overlay + keyboard-exclusive, XDG dirs |
 | `lumen-notifyd` | bin | 4 | уведомления, история, DND | `org.freedesktop.Notifications`, layer-shell overlay |
 | `lumen-osd` | bin | 4 | OSD громкость/яркость | layer-shell overlay + D-Bus/CLI триггеры |
@@ -74,8 +74,10 @@
 | Протокол | Кто использует | Статус в labwc |
 |---|---|---|
 | `wlr-layer-shell-unstable-v1` | панель, лаунчер, notifyd, osd | поддерживается, основа всего |
-| `wlr-foreign-toplevel-management-unstable-v1` | панель (задачи, фокус) | поддерживается в свежих версиях; проверить `wayland-info` |
-| `ext-workspace-v1` | панель (рабочие столы) | проверить в целевой версии labwc; если нет — не блокируем MVP |
+| `wlr-foreign-toplevel-management-unstable-v1` | панель (задачи, фокус) | поддерживается, используется в `lumen-panel/src/tasks.rs` |
+| `ext-workspace-v1` | панель (рабочие столы) | присутствует в labwc 0.20.3 (`ext_workspace_manager_v1`), ещё не подключён |
+| `zwlr-output-management-unstable-v1` | тесты масштабирования | поддерживается; используется только тестовым helper'ом вне репо |
+| `wlr-virtual-pointer-unstable-v1` | тесты кликов | поддерживается; используется только тестовым helper'ом вне репо |
 | `ext-session-lock-v1` | блокировка экрана | проверить; fallback — `swayidle` + `swaylock`/`waylock` |
 | `wlr-screencopy` / screencopy | скриншоты, порталы | через `xdg-desktop-portal-wlr` / `grim` |
 | `text-input-v3` + `input-method-v2` | ввод в лаунчере (IME) | зависит от UI-стека; проверить с fcitx5/ibus |
@@ -162,8 +164,21 @@
 
 **Зафиксировано в Phase 1:** Iced 0.14 + `iced_layershell` 0.19.1 + `tiny-skia` (software
 renderer), executor `smol`, фичи `iced`: `tiny-skia`, `crisp`, `smol`, `wayland`.
-Клиент Wayland (`wayland-client`, `smithay-client-toolkit`, `calloop`) подключается
+Клиент Wayland (`wayland-client`, `smithay-client-toolkit`, `calloop`) приходит
 транзитивно через `iced_layershell`; clipboard worker отключён (`disable_clipboard()`).
+
+Панель запускается через `iced_layershell::daemon` + `StartMode::AllScreens`: на каждый
+выход создаётся своя layer-surface, `Message` размечен `#[to_layer_message(multi)]`,
+список окон (`iced::window::Id`) отслеживается через `iced::event::listen_with`, и
+изменения геометрии при hot reload применяются ко всем окнам. `iced_layershell`
+поддерживает `wp_fractional_scale_v1` + `wp_viewporter` (проверено на 1.5×).
+
+Список задач живёт в отдельном потоке `lumen-panel/src/tasks.rs` со своим
+Wayland-подключением (calloop + `calloop-wayland-source`) и протоколом
+`wlr-foreign-toplevel-management`: это изолирует панель от падений/зависаний
+источника задач и не смешивается с подключением `iced_layershell`. Наружу поток
+отдаёт снимки `Vec<TaskInfo>` через `smol::channel`, команды (активация/сворачивание)
+получает через calloop-channel; при недоступном протоколе панель работает без задач.
 
 Почему:
 - один язык и один стек на все компоненты;
@@ -175,6 +190,9 @@ renderer), executor `smol`, фичи `iced`: `tiny-skia`, `crisp`, `smol`, `wayl
 слева кнопка «Пуск» с фирменным знаком Lumen (стилизованная `L` с диагональным
 срезом-лучом, `assets/logo/lumen-mark.svg`, в панели рисуется через `iced` canvas
 в цвете `accent`);
+правее — кнопки задач: до 180 px, подпись до 22 символов с многоточием,
+активная задача подсвечена и имеет синюю полосу по нижнему краю, свёрнутая —
+приглушённый текст; повторный клик по активной сворачивает окно;
 справа системный трей: время и дата в две строки (12 px), выровнены вправо.
 Hover/pressed кнопки — полупрозрачная белая подсветка.
 

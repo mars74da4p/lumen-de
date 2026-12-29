@@ -7,8 +7,9 @@
 | Область | Статус |
 |---|---|
 | Phase 0 — Bootstrap | завершена |
-| Phase 1 — Panel POC | POC реализован; открыты multi-output/fractional scale и 30-мин soak |
-| Workspace | 9 крейтов собираются, 25 тестов проходят |
+| Phase 1 — Panel POC | POC, multi-output и fractional scale проверены; идёт 30-мин soak |
+| Phase 2 — Window ops | в работе: список задач и активация готовы; остальное запланировано |
+| Workspace | 9 крейтов собираются, 29 тестов проходят |
 | CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), статус — во вкладке Actions |
 | Публичный репозиторий | https://github.com/mars74da4p/lumen-de |
 
@@ -16,10 +17,10 @@
 
 - `cargo fmt --all -- --check` — без замечаний.
 - `cargo clippy --workspace --all-targets -- -D warnings` — без предупреждений.
-- `cargo test --workspace` — 25 тестов: `lumen-common` (2), `lumen-config` (6),
-  `lumen-panel` (11), `lumen-session` (6).
+- `cargo test --workspace` — 29 тестов: `lumen-common` (3), `lumen-config` (6),
+  `lumen-panel` (14), `lumen-session` (6).
 - `cargo build --release --workspace` — собирается; release-бинарники:
-  `lumen-panel` ≈ 4.2 МБ, `lumen-session` ≈ 446 КБ, `lumen-ctl` ≈ 298 КБ,
+  `lumen-panel` ≈ 4.1 МБ, `lumen-session` ≈ 436 КБ, `lumen-ctl` ≈ 298 КБ,
   заглушки ≈ 279 КБ.
 - `lumen-ctl doctor` печатает отчёт об окружении, бинарниках и конфигах.
 - Конфиги `configs/labwc/*.xml` и `configs/lumen/config.toml` проходят парсинг;
@@ -28,19 +29,30 @@
 - Панель проверена во вложенном labwc (`WLR_BACKENDS=x11`, `WLR_RENDERER=pixman`,
   изолированный `XDG_RUNTIME_DIR`): Win10-вид, hot reload цвета, `SIGUSR1`,
   `kill -9` → перезапуск через `lumen-session`, `SIGTERM` сессии → остановка панели.
+- Headless labwc (`WLR_HEADLESS_OUTPUTS=2`, два выхода 1280×720): панель создаёт
+  layer-surface на каждом выходе, hot reload высоты применяется к обеим панелям.
+- Fractional scale 1.5 через `zwlr_output_manager_v1` (тестовый helper вне репо):
+  панель 40 logical px занимает 59 физических px, после reload 48 logical → 71 px,
+  знак Lumen масштабируется (bbox 24×27 физических px), обе панели перерисовываются.
+- Задачи `wlr-foreign-toplevel-management` проверены в headless labwc: окно
+  `qterminal` появляется в панели, второе окно добавляет вторую кнопку, закрытие
+  убирает кнопку; виртуальный указатель (`wlr-virtual-pointer`) кликом сворачивает
+  активную задачу и разворачивает её обратно; клик по «Пуск» запускает
+  `lumen-launcher` (заглушка) без зомби-процессов.
 
-## Замеры Phase 1 (release, вложенный labwc, один выход 1024×768)
+## Замеры Phase 1 (release, вложенный/headless labwc)
 
 | Метрика | Значение | Цель |
 |---|---:|---:|
 | RSS панели (idle) | 8.6–8.9 МБ (VmHWM 11.6–11.8 МБ) | ≤ 40 МБ |
 | Idle CPU панели (5 с) | 0.00% | ~0% |
 | Первый кадр (`first view after`) | 5.8–6.1 мс | < 300 мс |
-| Размер release-бинарника `lumen-panel` | ≈ 4.2 МБ | — |
-| Размер release-бинарника `lumen-session` | ≈ 446 КБ | — |
+| RSS панели с задачами (idle, 2 выхода, scale 1.5) | ≈ 8.8 МБ | ≤ 40 МБ |
+| Размер release-бинарника `lumen-panel` | ≈ 4.1 МБ | — |
+| Размер release-бинарника `lumen-session` | ≈ 436 КБ | — |
 
-Ограничения замеров: один выход, без fractional scale; 30-минутный soak и
-multi-output ещё не проводились.
+30-минутный soak (2 выхода, scale 1.5, опрос RSS/CPU раз в минуту) запущен
+в headless labwc; итоги — в `HANDOFF.local.md` и в журнале ниже после завершения.
 
 ## Текущее состояние компонентов
 
@@ -49,7 +61,7 @@ multi-output ещё не проводились.
 | `lumen-common` | XDG-пути (`LumenPaths`), включая `state_home`/`state_dir`/`session_log()`, константы, `banner()`, хелперы |
 | `lumen-config` | `Config`, `PanelConfig`, `PanelPosition`, `WidgetsConfig`, `ClockConfig`, `Rgb`; загрузка TOML с лимитом 256 КиБ, ошибки без паник |
 | `lumen-ctl` | `doctor`, `version`, `help`; вывод в стиле `[ok]` / `[--]` / `[!!]` |
-| `lumen-panel` | Phase 1 POC: layer-shell панель в стиле Windows 10 (кнопка «Пуск» с фирменным знаком Lumen, часы и дата в трее), `--config`/`--check-config`, inotify hot reload + `SIGUSR1`, `lumen-launcher` по клику с reaper-потоком |
+| `lumen-panel` | layer-shell панель в стиле Windows 10 (знак Lumen, часы/дата, задачи), панель на каждом выходе (`daemon` + `StartMode::AllScreens`), fractional scale, `--config`/`--check-config`, inotify hot reload + `SIGUSR1`, `lumen-launcher` по клику с reaper-потоком, задачи `wlr-foreign-toplevel-management` (клик — активация/сворачивание) |
 | `lumen-launcher` | заглушка, Phase 3 |
 | `lumen-notifyd` | заглушка, Phase 4 |
 | `lumen-osd` | заглушка, Phase 4 |
@@ -71,16 +83,14 @@ multi-output ещё не проводились.
 
 ## Следующие шаги
 
-1. Phase 1 (добить): 30-минутный soak-тест панели (RSS не растёт), проверка
-   multi-output и fractional scale (`WLR_X11_OUTPUTS=2`, масштаб), при необходимости
-   поправить `layer_settings`/раскладку.
-2. Проверить запуск `lumen-launcher` именно из кнопки «Пуск» (клик) и отсутствие
-   зомби-процессов; сейчас reaper-поток реализован, но клик проверялся косвенно.
-3. Phase 2: `wlr-foreign-toplevel-management` (список задач), `ext-workspace-v1`
-   (проверить наличие в labwc 0.20.3), UPower/NetworkManager/PipeWire через `zbus`.
-4. Расширить `lumen-panel` до зон `left`/`center`/`right` из `config.toml`
-   (сейчас `[panel.widgets]` только в схеме и примере).
-5. `lumen-session`: добавить остальные компоненты (notifyd и т.д.) по мере их готовности,
+1. Phase 1: дождаться окончания 30-минутного soak и зафиксировать стабильность RSS/CPU.
+   Multi-output, fractional scale и клики уже проверены.
+2. Phase 2: `ext-workspace-v1` (рабочие столы; проверить поведение labwc 0.20.3),
+   UPower/NetworkManager/PipeWire через `zbus`, зоны `left`/`center`/`right`
+   из `[panel.widgets]`.
+3. Phase 2: замеры RSS/CPU после добавления виджетов; деградация без сервисов
+   (нет UPower/NM/PipeWire) — виджет скрывается, ошибок в логе нет.
+4. `lumen-session`: добавить остальные компоненты (notifyd и т.д.) по мере их готовности,
    D-Bus activation и systemd units — в Phase 6.
 
 ## Принятые решения
@@ -199,11 +209,46 @@ multi-output ещё не проводились.
 - Run `52548970926` (`80d336d`) — success; run `52549730903` (`6d9b9d8`) — success;
   run `52552272727` (`5d9809f`, знак Lumen) — success.
 
+### 2026-12-29 — multi-output, fractional scale и задачи Phase 2
+
+- `lumen-panel` переведён с `iced_layershell::application` на `daemon` +
+  `StartMode::AllScreens`: layer-surface создаётся на каждый выход (и на новые
+  при подключении). `Message` помечен `#[to_layer_message(multi)]`, id окон
+  собираются через `iced::event::listen_with` (`Opened`/`Closed`), а
+  `AnchorSizeChange`/`MarginChange`/`ExclusiveZoneChange` при hot reload
+  отправляются каждому окну.
+- Добавлен `crates/lumen-panel/src/tasks.rs`: отдельное Wayland-подключение в
+  фоновом потоке (calloop + `calloop-wayland-source`), `wlr-foreign-toplevel-management`
+  (заголовок, app_id, state active/minimized/maximized/fullscreen, закрытие).
+  Клик по задаче: активная сворачивается (`set_minimized`), свёрнутая или
+  неактивная — разворачивается и активируется (`unset_minimized` + `activate`).
+  Если протокол недоступен, панель работает без задач и пишет одну строку в лог.
+- В панели задачи рисуются в стиле Windows 10: кнопка 180 px, обрезка подписи
+  до 22 символов с многоточием, активная — подсветка и синяя полоса снизу,
+  свёрнутая — приглушённый текст. Убран дублирующий `.on_press` у «Пуск».
+- Прямые зависимости `lumen-panel`: `wayland-client 0.31`,
+  `wayland-protocols-wlr 0.3` (feature `client`), `calloop 0.14`,
+  `calloop-wayland-source 0.4` — все уже были в дереве через `iced_layershell`.
+- Проверки в headless labwc (изолированные XDG-каталоги):
+  - 2 выхода (`WLR_HEADLESS_OUTPUTS=2`): две layer-surface, hot reload высоты
+    40 → 48 меняет обе панели (48 px на каждой);
+  - дробное масштабирование 1.5 (helper через `zwlr_output_manager_v1` вне репо):
+    панель 40 logical px → 59 физических px, после reload 48 logical → 71 px,
+    знак Lumen масштабируется вместе с панелью;
+  - задачи: `qterminal` появляется в панели, второе окно добавляет вторую кнопку,
+    закрытие убирает кнопку; виртуальный указатель (`wlr-virtual-pointer`) кликом
+    сворачивает активную задачу (полоса исчезает) и разворачивает обратно;
+    клик по «Пуск» запускает `lumen-launcher` без зомби-процессов.
+- Тесты: 29 (3 + 6 + 14 + 6); `./scripts/check.sh` и release-сборка зелёные.
+- Запущен 30-минутный soak (2 выхода, scale 1.5, опрос RSS/CPU раз в минуту);
+  старт: RSS 9.0 МБ, VmHWM 11.4 МБ. Итог фиксируется после завершения.
+- Обновлены `ROADMAP.md`, `docs/ARCHITECTURE.md`, `README.md`.
+
 ## Как продолжать работу
 
 1. Прочитать `README.md`, `ROADMAP.md`, `docs/ARCHITECTURE.md`, этот файл.
-2. Взять первую незакрытую задачу из `ROADMAP.md` (сейчас — добить Phase 1:
-   multi-output/fractional scale и soak, затем Phase 2).
+2. Взять первую незакрытую задачу из `ROADMAP.md` (сейчас — завершить soak Phase 1
+   и продолжить Phase 2: рабочие столы, батарея, звук, сеть, зоны виджетов).
 3. После изменений прогнать `./scripts/check.sh` и `cargo run -p lumen-ctl -- doctor`.
 4. Обновить чекбоксы в `ROADMAP.md` и запись в журнале этого файла.
 5. Закоммитить изменения в стиле Conventional Commits и запушить в `main`

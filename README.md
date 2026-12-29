@@ -19,7 +19,7 @@
 [![Wayland](https://img.shields.io/badge/Wayland-native-ffbc00?style=for-the-badge&logo=wayland&logoColor=black)](https://wayland.freedesktop.org/)
 [![labwc](https://img.shields.io/badge/compositor-labwc-1793d1?style=for-the-badge&logo=linux&logoColor=white)](https://labwc.github.io/)
 [![License](https://img.shields.io/badge/license-MIT-22c55e?style=for-the-badge)](LICENSE)
-[![Status](https://img.shields.io/badge/status-phase_1_panel_poc-22c55e?style=for-the-badge)](ROADMAP.md)
+[![Status](https://img.shields.io/badge/status-phase_2_in_progress-22c55e?style=for-the-badge)](ROADMAP.md)
 
 </div>
 
@@ -31,7 +31,8 @@ wlroots, layer-shell, XWayland, темы и управление окнами. L
 чего ему не хватает для цельности рабочего окружения:
 
 - **панель** (`lumen-panel`) — в духе панели задач Windows 10: плоская тёмная полоса,
-  кнопка «Пуск», часы и дата; дальше — задачи, трей, сеть, звук, батарея;
+  кнопка «Пуск», задачи запущенных окон, часы и дата; панель на каждом выходе;
+  дальше — рабочие столы, трей, сеть, звук, батарея;
 - **лаунчер** (`lumen-launcher`) — `.desktop`-приложения, fuzzy-поиск, иконки;
 - **уведомления** (`lumen-notifyd`) — `org.freedesktop.Notifications`, история, DND;
 - **OSD** (`lumen-osd`) — громкость и яркость;
@@ -50,7 +51,7 @@ wlroots, layer-shell, XWayland, темы и управление окнами. L
 | `lumen-ctl` | готово | `doctor`: проверяет окружение, бинарники и конфиги |
 | `configs/labwc/*` | готово | стартовые `rc.xml`, `menu.xml`, `autostart`, `environment` |
 | `themes/Lumen` | готово | тема labwc в палитре Catppuccin Mocha |
-| `lumen-panel` | POC | layer-shell панель в стиле Windows 10: часы, дата, кнопка «Пуск», hot reload |
+| `lumen-panel` | POC + задачи | layer-shell панель в стиле Windows 10: «Пуск», задачи (foreign-toplevel), часы/дата, мульти-выход, fractional scale, hot reload |
 | `lumen-session` | v0 | супервизор панели: лог, перезапуск с backoff, SIGTERM |
 | `lumen-launcher` | заглушка | Phase 3 |
 | `lumen-notifyd` | заглушка | Phase 4 |
@@ -119,8 +120,8 @@ cargo run -p lumen-ctl -- version           # версия
 | Фаза | Название | Статус |
 |---|---|---|
 | 0 | **Bootstrap** — workspace, документация, конфиги, `lumen-ctl`, CI | готово |
-| 1 | **Panel** — layer-shell панель в стиле Windows 10, часы, hot reload | POC готов |
-| 2 | **Window ops** — задачи, батарея, звук, сеть | запланировано |
+| 1 | **Panel** — layer-shell панель в стиле Windows 10, часы, hot reload, мульти-выход | готово (идёт soak) |
+| 2 | **Window ops** — задачи, рабочие столы, батарея, звук, сеть | в работе (задачи готовы) |
 | 3 | **Launcher** — `.desktop`, fuzzy-поиск, иконки | запланировано |
 | 4 | **Notifyd + OSD** — уведомления, история, DND, OSD | запланировано |
 | 5 | **Tray** — SNI + DBusMenu | запланировано |
