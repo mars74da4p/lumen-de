@@ -1,0 +1,43 @@
+# Lumen theme for labwc — Catppuccin Mocha palette.
+# Установка: ~/.local/share/themes/Lumen/labwc/themerc
+# Выбор темы: <theme><name>Lumen</name></theme> в rc.xml.
+# Ключи: labwc-theme(5).
+
+# ── Windows ────────────────────────────────────────────────────────────────
+border.width: 1
+window.active.border.color: #89b4fa
+window.inactive.border.color: #313244
+
+window.active.title.bg: Solid
+window.active.title.bg.color: #1e1e2e
+window.inactive.title.bg: Solid
+window.inactive.title.bg.color: #181825
+
+window.active.label.text.color: #cdd6f4
+window.inactive.label.text.color: #7f849c
+window.label.text.justify: Center
+
+window.active.button.unpressed.image.color: #cdd6f4
+window.inactive.button.unpressed.image.color: #7f849c
+window.button.hover.bg.color: #313244
+
+# ── Menus ──────────────────────────────────────────────────────────────────
+menu.border.width: 1
+menu.border.color: #313244
+menu.items.bg.color: #1e1e2e
+menu.items.text.color: #cdd6f4
+menu.items.active.bg.color: #89b4fa
+menu.items.active.text.color: #11111b
+menu.separator.width: 1
+menu.separator.padding.width: 6
+menu.separator.padding.height: 4
+menu.separator.color: #313244
+menu.title.bg.color: #181825
+menu.title.text.color: #89b4fa
+menu.title.text.justify: Center
+
+# ── On-screen display (window switcher, workspace switcher) ────────────────
+osd.bg.color: #1e1e2e
+osd.border.color: #89b4fa
+osd.border.width: 1
+osd.label.text.color: #cdd6f4

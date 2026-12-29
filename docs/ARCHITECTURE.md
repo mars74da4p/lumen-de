@@ -1,0 +1,186 @@
+# 🏗 Архитектура Lumen
+
+> Коротко: **labwc делает окна и ввод, Rust-демоны делают всё остальное.**
+> Никакого единого мега-процесса: каждый компонент — отдельный бинарник,
+> который можно убить и перезапустить, не уронив сессию.
+
+## 1. Диаграмма
+
+```text
+                         ┌─────────────────────────────────────┐
+                         │            labwc (C)                │
+                         │  wlroots · окна · ввод · layer-shell│
+                         │  XWayland (если собран)             │
+                         └───────────────┬─────────────────────┘
+                                         │ Wayland socket
+          ┌──────────────┬───────────────┼───────────────┬─────────────────┐
+          ▼              ▼               ▼               ▼                 ▼
+   ┌────────────┐ ┌─────────────┐ ┌───────────┐ ┌───────────────┐ ┌──────────────┐
+   │lumen-panel │ │lumen-launcher│ │lumen-osd │ │lumen-notifyd  │ │lumen-settings│
+   │ layer-shell│ │ overlay +   │ │ overlay   │ │ D-Bus service │ │  обычное     │
+   │ top/bottom │ │ keyboard    │ │ 1.5–2s    │ │ + overlay     │ │  toplevel    │
+   └─────┬──────┘ └──────┬──────┘ └─────┬─────┘ └──────┬────────┘ └──────┬───────┘
+         │               │              │              │                 │
+         └───────────────┴──────────────┴──────────────┴─────────────────┘
+                                         │ D-Bus (zbus)
+         ┌───────────────────────────────┼─────────────────────────────────┐
+         ▼                               ▼                                 ▼
+  UPower / NM / PipeWire       StatusNotifierWatcher/Item          org.lumen.*
+  MPRIS / logind               com.canonical.dbusmenu              (свои сервисы)
+                                         ▲
+                                         │
+                            ┌────────────┴────────────┐
+                            │     lumen-session       │
+                            │  супервизор · env ·     │
+                            │  D-Bus activation ·     │
+                            │  логи · restart backoff │
+                            └─────────────────────────┘
+```
+
+## 2. Компоненты
+
+| Крейт / бинарник | Тип | Фаза | Ответственность | Внешние интерфейсы |
+|---|---|---|---|---|
+| `lumen-common` | lib | 0 | XDG-пути (`LumenPaths`), константы, общие типы конфигов/IPC (позже) | — |
+| `lumen-ctl` | bin | 0 | диагностика (`doctor`), `version`, позже `status/reload` | CLI |
+| `lumen-session` | bin | 1 (v0), 6 | запуск компонентов, restart с backoff, env, логи, D-Bus activation | Wayland env, D-Bus |
+| `lumen-panel` | bin | 1–2, 5 | панель: часы, меню, задачи, батарея, звук, сеть, трей | layer-shell, foreign-toplevel, SNI, UPower, NM, PipeWire |
+| `lumen-launcher` | bin | 3 | запуск `.desktop`, поиск, иконки | layer-shell overlay + keyboard-exclusive, XDG dirs |
+| `lumen-notifyd` | bin | 4 | уведомления, история, DND | `org.freedesktop.Notifications`, layer-shell overlay |
+| `lumen-osd` | bin | 4 | OSD громкость/яркость | layer-shell overlay + D-Bus/CLI триггеры |
+| `lumen-settings` | bin | 6 | GUI настроек labwc/Lumen/темы | обычное окно (XDG shell), чтение/запись XDG-конфигов |
+
+## 3. Принципы процессов
+
+- **Супервизор:** `lumen-session` запускает дочерние процессы и перезапускает упавшие
+  с экспоненциальным backoff (1s → 2s → 4s → max 30s). Панель не должна ронять сессию.
+- **Логи:** `~/.local/state/lumen/<component>.log` (или journald, если есть systemd).
+- **Никакого root:** всё работает от пользователя. Polkit-агент — отдельный компонент,
+  не входит в ядро оболочки.
+- **Single instance:** панель/лаунчер/notifyd используют D-Bus name или lock-файл в
+  `$XDG_RUNTIME_DIR/lumen/`, чтобы не запускаться дважды.
+- **Один бинарник = один крейт.** Общая логика — в `lumen-common` и будущих
+  `lumen-config` / `lumen-theme` / `lumen-ipc`.
+
+## 4. Wayland-протоколы
+
+| Протокол | Кто использует | Статус в labwc |
+|---|---|---|
+| `wlr-layer-shell-unstable-v1` | панель, лаунчер, notifyd, osd | поддерживается, основа всего |
+| `wlr-foreign-toplevel-management-unstable-v1` | панель (задачи, фокус) | поддерживается в свежих версиях; проверить `wayland-info` |
+| `ext-workspace-v1` | панель (рабочие столы) | проверить в целевой версии labwc; если нет — не блокируем MVP |
+| `ext-session-lock-v1` | блокировка экрана | проверить; fallback — `swayidle` + `swaylock`/`waylock` |
+| `wlr-screencopy` / screencopy | скриншоты, порталы | через `xdg-desktop-portal-wlr` / `grim` |
+| `text-input-v3` + `input-method-v2` | ввод в лаунчере (IME) | зависит от UI-стека; проверить с fcitx5/ibus |
+| XWayland | X11-приложения | если labwc собран с XWayland; панель от него не зависит |
+
+> ⚠️ Точный набор протоколов зависит от версии labwc. Всегда проверяй:
+> `wayland-info | grep -iE 'layer|foreign|workspace|session-lock|text-input'`
+
+## 5. D-Bus
+
+### Свои сервисы (планируемые имена)
+
+| Bus name | Object path | Интерфейс | Компонент |
+|---|---|---|---|
+| `org.lumen.Notifications` | `/org/lumen/Notifications` | `org.freedesktop.Notifications` | `lumen-notifyd` |
+| `org.lumen.Panel` | `/org/lumen/Panel` | `org.lumen.Panel1` | `lumen-panel` |
+| `org.lumen.OSD` | `/org/lumen/OSD` | `org.lumen.OSD1` | `lumen-osd` |
+| `org.lumen.Session` | `/org/lumen/Session` | `org.lumen.Session1` | `lumen-session` |
+| `org.lumen.Launcher` | `/org/lumen/Launcher` | `org.lumen.Launcher1` | `lumen-launcher` |
+
+Активация через `~/.local/share/dbus-1/services/org.lumen.*.service`.
+Для уведомлений также можно использовать `/usr/share/dbus-1/services/` при системной
+установке, но в dev-режиме — только пользовательская директория.
+
+### Внешние сервисы
+
+| Сервис | Интерфейс | Зачем |
+|---|---|---|
+| UPower | `org.freedesktop.UPower` | батарея |
+| NetworkManager | `org.freedesktop.NetworkManager` | сеть |
+| PipeWire / WirePlumber | `org.freedesktop.DBus` + `wpctl`/`pactl` | звук |
+| MPRIS | `org.mpris.MediaPlayer2.*` | «сейчас играет» (опционально) |
+| StatusNotifierWatcher / Item | `org.kde.StatusNotifier*` | трей |
+| DBusMenu | `com.canonical.dbusmenu` | меню трея |
+| logind | `org.freedesktop.login1` | сессия, питание, блокировка (позже) |
+
+## 6. Конфигурация и XDG-пути
+
+| Что | Путь | Кто владеет |
+|---|---|---|
+| Настройки Lumen | `${XDG_CONFIG_HOME:-~/.config}/lumen/config.toml` | Lumen |
+| Конфиг labwc | `${XDG_CONFIG_HOME:-~/.config}/labwc/{rc.xml,menu.xml,autostart,environment}` | labwc (редактирует `lumen-settings`) |
+| Тема labwc `Lumen` | `${XDG_DATA_HOME:-~/.local/share}/themes/Lumen/labwc/themerc` | Lumen + labwc |
+| D-Bus activation | `~/.local/share/dbus-1/services/org.lumen.*.service` | `lumen-session` |
+| Runtime (сокеты, lock) | `$XDG_RUNTIME_DIR/lumen/` | Lumen |
+| Логи | `~/.local/state/lumen/` | `lumen-session` |
+| Обои | `~/.config/lumen/wallpaper` (файл-путь или сам файл — уточнить) | Lumen |
+| Иконки | системная тема иконок (XDG icon theme) | freedesktop |
+
+### Порядок старта сессии
+
+1. Display manager / TTY запускает `labwc` (с нашим config-dir или установленными конфигами).
+2. labwc читает `rc.xml` и `environment`, выставляет `WAYLAND_DISPLAY` (и `DISPLAY` при XWayland).
+3. labwc выполняет `autostart`:
+   - экспортирует `XDG_CURRENT_DESKTOP=labwc`, `XDG_SESSION_DESKTOP=Lumen`,
+     `XDG_SESSION_TYPE=wayland`;
+   - запускает `lumen-session` (если установлен) или fallback-компоненты.
+4. `lumen-session` поднимает `lumen-notifyd`, `lumen-panel` (позже — остальные).
+5. `lumen-panel` занимает exclusive zone, `lumen-notifyd` регистрирует D-Bus name.
+
+### Порядок выключения
+
+`lumen-session` получает сигнал/команду → шлёт SIGTERM детям → ждёт ≤ 2 с → SIGKILL →
+labwc завершает сессию.
+
+## 7. UI-стек
+
+**Решение по умолчанию:** Iced + `iced_layershell` + `tiny-skia` (software renderer).
+
+Почему:
+- один язык и один стек на все компоненты;
+- `tiny-skia` не требует GPU и предсказуем по памяти (важно для VM/слабых машин);
+- `iced_layershell` умеет layer-shell, anchor, margins, exclusive zone, keyboard exclusivity.
+
+Риски и запасной план:
+- IME/`text-input-v3` и accessibility в Iced слабее, чем в GTK4;
+- сложные всплывающие меню (трей, DBusMenu) придётся рисовать самим;
+- если Phase 3 (лаунчер) упрётся в IME — рассмотреть GTK4 + Relm4 + `gtk4-layer-shell`
+  для лаунчера/настроек, оставив панель на Iced (или наоборот).
+
+**Правила рендера:**
+- обновление только по событиям Wayland/D-Bus/таймерам;
+- часы — таймер на следующую границу минуты, не раз в секунду;
+- OSD/уведомления — анимация только пока видимы;
+- иконки рендерить в текстуру один раз и кэшировать;
+- шрифты — только системные (fontconfig), не бандлить в бинарник.
+
+## 8. Безопасность и надёжность
+
+- Демоны не запускаются от root и не просят лишних прав.
+- Парсинг `.desktop`, XML, TOML, D-Bus-сообщений — без паник, с логированием ошибок.
+- Никаких сетевых соединений в оболочке (кроме будущих погодных виджетов — явно и опционально).
+- Конфиги читаются с ограничением размера (защита от гигантских файлов).
+- При отсутствии сервиса (UPower, NM, PipeWire) виджет просто скрывается/показывает «—».
+
+## 9. Открытые вопросы (решаем по мере фаз)
+
+1. **Рабочие столы labwc:** есть ли `ext-workspace-v1` в текущей версии? Если нет —
+   MVP без переключателя или минимальный апстрим-патч labwc?
+2. **IME в лаунчере:** достаточно ли Iced/`iced_layershell` или нужен GTK4-остров?
+3. **`lumen-session` vs systemd user units:** поддерживать оба или начать с простого
+   супервизора и добавить unit-генерацию в Phase 6?
+4. **Тема:** генерировать `themerc` целиком из `config.toml` или использовать
+   `themerc-override` поверх темы `Lumen`?
+5. **Обои:** оставить `swaybg` или писать свой слой в Phase 7?
+6. **Пакетирование:** `~/.local/bin` + `cargo install --path` vs PKGBUILD/AUR.
+
+## 10. Ссылки
+
+- labwc: https://labwc.github.io/ (config, theme, actions, menu)
+- wlroots protocols: https://gitlab.freedesktop.org/wlroots/wlroots/-/tree/master/protocol
+- XDG Desktop Portal wlr: https://github.com/emersion/xdg-desktop-portal-wlr
+- Iced: https://iced.rs/ · iced_layershell: https://docs.rs/iced_layershell
+- smithay-client-toolkit: https://docs.rs/smithay-client-toolkit
+- zbus: https://docs.rs/zbus

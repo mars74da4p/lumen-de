@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+authors = ["mars74da4p"]
+repository = "https://github.com/mars74da4p/lumen-de"
+
+[workspace.dependencies]
+lumen-common = { path = "crates/lumen-common" }
+
+# Ultra-light release profile: small binary, no unwind tables, stripped.
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

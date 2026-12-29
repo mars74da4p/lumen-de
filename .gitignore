@@ -1,0 +1,25 @@
+# Rust build output
+/target/
+**/*.rs.bk
+Cargo.lock.orig
+
+# Local dev / scratch
+/scratch/
+*.log
+*.tmp
+
+# Editors / IDEs
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS / desktop clutter
+.DS_Store
+Thumbs.db
+
+# Local secrets (never commit)
+.env
+.env.*
+*.secret

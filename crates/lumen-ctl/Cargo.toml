@@ -1,0 +1,12 @@
+[package]
+name = "lumen-ctl"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Small diagnostic CLI for the Lumen desktop shell"
+
+[dependencies]
+lumen-common.workspace = true

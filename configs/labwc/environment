@@ -1,0 +1,15 @@
+# Окружение сессии labwc (формат KEY=VALUE, без shell-синтаксиса).
+# Подробнее: labwc-config(5). Файл перечитывается на SIGHUP / --reconfigure.
+
+# XDG_CURRENT_DESKTOP=labwc важен, чтобы xdg-desktop-portal-wlr подхватил конфиг labwc.
+XDG_CURRENT_DESKTOP=labwc
+XDG_SESSION_DESKTOP=Lumen
+XDG_SESSION_TYPE=wayland
+
+# Раскомментируй и подгони под себя при необходимости:
+# XCURSOR_THEME=Adwaita
+# XCURSOR_SIZE=24
+# QT_QPA_PLATFORM=wayland;xcb
+# GDK_BACKEND=wayland,x11
+# MOZ_ENABLE_WAYLAND=1
+# ELECTRON_OZONE_PLATFORM_HINT=auto

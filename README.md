@@ -1,0 +1,157 @@
+<div align="center">
+
+```text
+██╗     ██╗   ██╗███╗   ███╗███████╗███╗   ██╗
+██║     ██║   ██║████╗ ████║██╔════╝████╗  ██║
+██║     ██║   ██║██╔████╔██║█████╗  ██╔██╗ ██║
+██║     ██║   ██║██║╚██╔╝██║██╔══╝  ██║╚██╗██║
+███████╗╚██████╔╝██║ ╚═╝ ██║███████╗██║ ╚████║
+╚══════╝ ╚═════╝ ╚═╝     ╚═╝╚══════╝╚═╝  ╚═══╝
+```
+
+# Lumen
+
+**Ультралёгкая Rust-оболочка для Wayland-композитора labwc**
+
+[![Rust](https://img.shields.io/badge/Rust-2024_edition-000?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![Wayland](https://img.shields.io/badge/Wayland-native-ffbc00?style=for-the-badge&logo=wayland&logoColor=black)](https://wayland.freedesktop.org/)
+[![labwc](https://img.shields.io/badge/compositor-labwc-1793d1?style=for-the-badge&logo=linux&logoColor=white)](https://labwc.github.io/)
+[![License](https://img.shields.io/badge/license-MIT-22c55e?style=for-the-badge)](LICENSE)
+[![Status](https://img.shields.io/badge/status-phase_0_scaffold-facc15?style=for-the-badge)](ROADMAP.md)
+
+</div>
+
+## О проекте
+
+**Lumen** — набор небольших Rust-компонентов, которые работают поверх
+Wayland-композитора **labwc**. Композитор остаётся на месте: labwc отвечает за
+wlroots, layer-shell, XWayland, темы и управление окнами. Lumen добавляет то,
+чего ему не хватает для цельности рабочего окружения:
+
+- **панель** (`lumen-panel`) — часы, задачи, трей, сеть, звук, батарея;
+- **лаунчер** (`lumen-launcher`) — `.desktop`-приложения, fuzzy-поиск, иконки;
+- **уведомления** (`lumen-notifyd`) — `org.freedesktop.Notifications`, история, DND;
+- **OSD** (`lumen-osd`) — громкость и яркость;
+- **настройки** (`lumen-settings`) — редактор конфигов labwc и Lumen;
+- **сессия** (`lumen-session`) — супервизор, автозапуск, D-Bus activation;
+- **`lumen-ctl`** — CLI для диагностики (`doctor`).
+
+Компоненты общаются через Wayland-протоколы и D-Bus. Никаких webview и Electron.
+
+## Состав репозитория
+
+| Компонент | Статус | Комментарий |
+|---|---|---|
+| `lumen-common` | готово | общие пути, константы, хелперы |
+| `lumen-ctl` | готово | `doctor`: проверяет окружение, бинарники и конфиги |
+| `configs/labwc/*` | готово | стартовые `rc.xml`, `menu.xml`, `autostart`, `environment` |
+| `themes/Lumen` | готово | тема labwc в палитре Catppuccin Mocha |
+| `lumen-panel` | заглушка | Phase 1: layer-shell панель на Iced |
+| `lumen-launcher` | заглушка | Phase 3 |
+| `lumen-notifyd` | заглушка | Phase 4 |
+| `lumen-osd` | заглушка | Phase 4 |
+| `lumen-settings` | заглушка | Phase 6 |
+| `lumen-session` | заглушка | Phase 1 (v0) / Phase 6 |
+
+Актуальный статус и чекбоксы — в [`ROADMAP.md`](ROADMAP.md).
+
+## Быстрый старт
+
+```bash
+cd ~/lumen-de
+
+# 1. Собрать workspace и прогнать тесты
+./scripts/bootstrap.sh
+
+# 2. Проверить, что окружение готово к labwc
+cargo run -p lumen-ctl -- doctor
+
+# 3. Опционально: поставить стартовые конфиги в XDG-директории (с бэкапом)
+./scripts/install-session.sh
+```
+
+> **Внимание:** `install-session.sh` кладёт файлы в `~/.config/labwc/`,
+> `~/.config/lumen/` и `~/.local/share/themes/Lumen/labwc/`.
+> Существующие файлы сохраняются рядом с суффиксом `.bak.<timestamp>`.
+> Скрипт не запускает labwc и не трогает текущую сессию.
+
+Полезные команды:
+
+```bash
+./scripts/check.sh                          # fmt + clippy + test
+cargo run -p lumen-ctl -- doctor            # диагностика
+cargo run -p lumen-ctl -- version           # версия
+./scripts/install-session.sh                # установить конфиги (с бэкапом)
+```
+
+## Архитектура
+
+```text
+                    ┌──────────────────────────────┐
+                    │   labwc (wlroots, C)         │
+                    │   окна · ввод · layer-shell  │
+                    └──────────────┬───────────────┘
+                                   │ Wayland
+        ┌──────────────┬───────────┼───────────┬──────────────┐
+        ▼              ▼           ▼           ▼              ▼
+  lumen-panel   lumen-launcher  lumen-osd  lumen-notifyd  lumen-settings
+        │              │           │           │              │
+        └──────────────┴───────────┴───────────┴──────────────┘
+                                   │ D-Bus (zbus)
+                    UPower · NetworkManager · PipeWire
+                    StatusNotifierItem · org.freedesktop.Notifications
+```
+
+Подробнее: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
+## Roadmap (кратко)
+
+| Фаза | Название | Статус |
+|---|---|---|
+| 0 | **Bootstrap** — workspace, документация, конфиги, `lumen-ctl`, CI | готово |
+| 1 | **Panel** — layer-shell панель, часы, меню, hot reload | следующая |
+| 2 | **Window ops** — задачи, батарея, звук, сеть | запланировано |
+| 3 | **Launcher** — `.desktop`, fuzzy-поиск, иконки | запланировано |
+| 4 | **Notifyd + OSD** — уведомления, история, DND, OSD | запланировано |
+| 5 | **Tray** — SNI + DBusMenu | запланировано |
+| 6 | **Session + Settings** — супервизор, GUI настроек, темы | запланировано |
+| 7 | **Polish** — lock/idle, порталы, polkit, пакет, релиз 0.1 | запланировано |
+
+Полная версия с критериями приёмки и задачами: [`ROADMAP.md`](ROADMAP.md).
+
+## Бюджет ресурсов
+
+| Метрика | Цель |
+|---|---|
+| `lumen-panel` RSS | ≤ 40 МБ |
+| `lumen-launcher` RSS | ≤ 30 МБ |
+| `lumen-notifyd` RSS | ≤ 15 МБ |
+| `lumen-session` RSS | ≤ 8 МБ |
+| Вся оболочка в простое | ≤ 100–150 МБ |
+| Idle CPU | ~0% (< 0.5%) |
+| Холодный старт панели | < 300 мс |
+| Перерисовка | только по событиям, не 60 fps |
+
+Цифры пока не измерены — это цель. Каждая фаза заканчивается замером
+`ps_mem` / `smem` / `heaptrack`.
+
+## Документация
+
+- [`ROADMAP.md`](ROADMAP.md) — пошаговый план до v0.1
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — компоненты, протоколы, D-Bus, конфиги
+
+## Стек
+
+| Слой | Выбор |
+|---|---|
+| Композитор | **labwc** (не наш, не трогаем) |
+| Язык | **Rust 2024 edition**, MSRV 1.85 |
+| Wayland | `smithay-client-toolkit`, `wayland-client`, `calloop` |
+| UI | **Iced** + `iced_layershell` + `tiny-skia` (план) |
+| D-Bus | `zbus` (план) |
+| Конфиги | `serde` + `toml` (план) |
+| Сборка | release: `lto = "fat"`, `panic = "abort"`, `strip = true`, `opt-level = "s"` |
+
+## Лицензия
+
+MIT. См. [`LICENSE`](LICENSE).

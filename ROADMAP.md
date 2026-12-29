@@ -1,0 +1,224 @@
+# Lumen Roadmap
+
+> **Цель:** ультралёгкий Rust-десктоп поверх labwc, который ощущается как LXQt,
+> но не тащит Qt/GTK-комбайн и не превышает бюджет по памяти и CPU.
+
+Это живой документ. Чекбоксы обновляются по мере движения. Каждая фаза должна
+заканчиваться **демонстрируемым результатом** и **замером ресурсов**.
+
+## Принципы
+
+1. **labwc — композитор, Lumen — оболочка.** Не форкаем labwc без крайней необходимости.
+2. **Один компонент = один крейт = один бинарник.** Падение панели не должно ронять сессию.
+3. **Событийный рендер.** Никаких постоянных 60 fps. Таймеры — только по делу.
+4. **Ноль лишних зависимостей.** Новая зависимость — только с обоснованием в PR.
+5. **XDG или смерть.** Конфиги в `~/.config/lumen` и `~/.config/labwc`, темы в `~/.local/share/themes`.
+6. **Всё измеримо.** RSS, idle CPU, время старта — до и после фазы.
+7. **Никакого root.** Оболочка работает от пользователя; polkit-агент — отдельно и позже.
+
+## Бюджет ресурсов
+
+| Компонент | RSS target | Idle CPU | Старт |
+|---|---:|---:|---:|
+| `lumen-panel` | ≤ 40 МБ | ~0% | < 300 мс |
+| `lumen-launcher` | ≤ 30 МБ | 0% (спит до вызова) | < 150 мс |
+| `lumen-notifyd` | ≤ 15 МБ | ~0% | < 100 мс |
+| `lumen-osd` | ≤ 15 МБ | 0% | < 100 мс |
+| `lumen-session` | ≤ 8 МБ | ~0% | < 50 мс |
+| **Вся оболочка** | **≤ 100–150 МБ** | **< 0.5%** | — |
+
+Метрики пока не подтверждены — это цель. Инструменты: `ps_mem`, `smem`, `heaptrack`,
+`cargo bloat`, `hyperfine`.
+
+---
+
+## Phase 0 — Bootstrap (готово)
+
+**Девиз:** «Сначала скелет, потом мясо».
+
+- [x] Cargo workspace, edition 2024, MSRV 1.85
+- [x] Крейты-заглушки: `panel`, `launcher`, `notifyd`, `osd`, `settings`, `session`
+- [x] `lumen-common`: пути XDG, константы, хелперы
+- [x] `lumen-ctl`: команды `doctor`, `version`, `help`
+- [x] Стартовые конфиги labwc: `rc.xml`, `menu.xml`, `autostart`, `environment`
+- [x] Тема labwc `Lumen` (палитра Catppuccin Mocha)
+- [x] `configs/lumen/config.toml` — пример конфига оболочки
+- [x] Скрипты: `bootstrap.sh`, `check.sh`, `doctor.sh`, `install-session.sh`
+- [x] CI: fmt + clippy + test + release build
+- [x] Документация: README, ROADMAP, ARCHITECTURE
+- [x] `git init`, первый коммит, remote `origin` на GitHub
+- [x] Создать репозиторий `mars74da4p/lumen-de` и запушить `main`
+
+**Definition of Done:** `./scripts/check.sh` зелёный, `cargo run -p lumen-ctl -- doctor`
+печатает внятный отчёт, репозиторий инициализирован.
+
+---
+
+## Phase 1 — Панель, которая не стыдно показать (следующая)
+
+**Девиз:** «Layer-shell, часы, и ничего лишнего».
+
+Задачи:
+
+- [ ] Выбрать и зафиксировать UI-стек: **Iced + `iced_layershell` + `tiny-skia`**
+      (запасной вариант — GTK4 + Relm4 + `gtk4-layer-shell`, если Iced упрётся в IME/трей)
+- [ ] Подключить `wayland-client` / `smithay-client-toolkit` / `calloop`
+- [ ] Создать layer-shell surface: anchor bottom (или top), exclusive zone = высота панели
+- [ ] Отрисовать первую панель: фон, скругления, тень (без фанатизма)
+- [ ] Виджет «Часы»: обновление раз в минуту, выравнивание по границе минуты
+- [ ] Кнопка «Меню» → запуск `lumen-launcher` (пока хотя бы `Command::new`)
+- [ ] Чтение `~/.config/lumen/config.toml` (serde + toml), hot reload по inotify
+- [ ] Обработка нескольких выходов (output scale / fractional scale хотя бы не ломаться)
+- [ ] `lumen-session` v0: запуск панели, лог в `~/.local/state/lumen/session.log`,
+      перезапуск упавшей панели с backoff
+- [ ] Замер: RSS панели ≤ 40 МБ, idle CPU ~0%, старт < 300 мс
+
+**Definition of Done:** в labwc-сессии на экране висит панель с часами и кнопкой меню,
+переживает `SIGUSR1`/reload конфига, не течёт по памяти на 30-минутном прогоне.
+
+**Риски:** IME/`text-input-v3` для лаунчера, масштабирование, отсутствие опыта с
+`iced_layershell` — поэтому Phase 1 начинается с минимального POC.
+
+---
+
+## Phase 2 — Окна, батарейки, звук, сеть (запланировано)
+
+**Девиз:** «Панель начинает знать, что происходит в системе».
+
+- [ ] Список окон: `wlr-foreign-toplevel-management` (проверить версию протокола в labwc)
+- [ ] Клик по задаче → активация окна; индикация активного/свёрнутого
+- [ ] Рабочие столы: проверить `ext-workspace-v1` в labwc; если нет — MVP без
+      переключателя или отдельный helper (обсудить мини-патч labwc / virtual keyboard)
+- [ ] Батарея: UPower через `zbus` (если есть питание)
+- [ ] Звук: PipeWire / WirePlumber (`wpctl` или нативный D-Bus), иконка mute
+- [ ] Сеть: NetworkManager D-Bus (Wi-Fi/Ethernet, статус, сила сигнала)
+- [ ] Виджет-контейнер: левая / центральная / правая зоны, настраиваемый порядок
+- [ ] Опционально: MPRIS-индикатор (сейчас играет)
+- [ ] Замер ресурсов после добавления виджетов
+
+**Definition of Done:** на панели есть задачи, батарея, звук и сеть; все виджеты
+корректно исчезают, если сервис недоступен (никаких паник и вечных ошибок в логе).
+
+---
+
+## Phase 3 — Лаунчер (запланировано)
+
+**Девиз:** «Super → буква → приложение».
+
+- [ ] Парсинг `.desktop` из `XDG_DATA_DIRS` + `~/.local/share/applications`
+- [ ] Учёт `NoDisplay`, `Hidden`, `OnlyShowIn`/`NotShowIn`, локализации `Name[ru]`
+- [ ] Fuzzy-поиск (свой или `fuzzy-matcher`), debounce ввода
+- [ ] Иконки: тема иконок, PNG/SVG (`resvg`), кэш рендеров
+- [ ] Layer-shell overlay + keyboard-exclusive, закрытие по Escape/клику вне
+- [ ] Запуск через `gio launch` или spawn с разбором `Exec` field codes
+- [ ] История запусков (частота × свежесть), закреплённые приложения
+- [ ] Режим `lumen-launcher --dmenu` для простых списков (опционально)
+- [ ] CLI: `lumen-launcher`, `lumen-launcher --query foo`
+
+**Definition of Done:** лаунчер открывается по Super, находит приложение за < 100 мс
+на 500+ `.desktop`, корректно запускает и закрывается, RSS ≤ 30 МБ.
+
+---
+
+## Phase 4 — Уведомления и OSD (запланировано)
+
+**Девиз:** «Ни одно уведомление не останется незамеченным».
+
+- [ ] `lumen-notifyd`: реализовать `org.freedesktop.Notifications` на `zbus`
+- [ ] `Notify`, `GetCapabilities`, `GetServerInformation`, `CloseNotification`
+- [ ] Всплывашки на layer-shell overlay: таймаут, `replaces_id`, urgency, actions
+- [ ] История уведомлений (в памяти + опционально JSON/SQLite), DND-режим
+- [ ] D-Bus activation-файл `org.lumen.Notifications.service`
+- [ ] `lumen-osd`: громкость / яркость, показ на 1.5–2 с, плавное исчезновение
+- [ ] Интеграция с `lumen-panel` (индикатор DND, история по клику)
+- [ ] Замер: notifyd ≤ 15 МБ, OSD не жрёт CPU в скрытом состоянии
+
+**Definition of Done:** `notify-send "привет"` показывает уведомление в labwc,
+`wpctl set-volume` вызывает OSD, действия из уведомлений работают.
+
+---
+
+## Phase 5 — Трей (запланировано)
+
+**Девиз:** «Самая большая боль — в конце, но не в конце проекта».
+
+- [ ] `StatusNotifierWatcher` (D-Bus) — регистрация хоста
+- [ ] `StatusNotifierItem` — иконка, тултип, активация, `IconPixmap`/`IconName`
+- [ ] `com.canonical.dbusmenu` — контекстные меню (рендер всплывающего меню)
+- [ ] Обновление иконок без утечек текстур, кэш
+- [ ] Явно задокументировать: XEmbed-трей не поддерживается (Wayland же)
+- [ ] Тесты с реальными апплетами: NetworkManager, Blueman, Telegram (SNI), KeePassXC
+- [ ] Замер: вклад трея в RSS панели ≤ 10 МБ
+
+**Definition of Done:** SNI-апплеты отображаются в панели, клик и меню работают,
+падение апплета не роняет панель.
+
+---
+
+## Phase 6 — Сессия и настройки (запланировано)
+
+**Девиз:** «Пусть это выглядит как один десктоп, а не как набор скриптов».
+
+- [ ] `lumen-session`: запуск компонентов, перезапуск с backoff, логи, корректный shutdown
+- [ ] Генерация D-Bus activation-файлов в `~/.local/share/dbus-1/services/`
+- [ ] Systemd user units (опционально) + fallback без systemd
+- [ ] `XDG_CURRENT_DESKTOP=labwc` / `XDG_SESSION_DESKTOP=Lumen` / порталы
+      (`xdg-desktop-portal-wlr` + `-gtk`)
+- [ ] `lumen-settings`: GUI на Iced: тема, панель, виджеты, шорткаты, launcher
+- [ ] Редактор labwc `rc.xml`/`menu.xml` с валидацией и бэкапами
+- [ ] Синхронизация темы: `config.toml` → `themerc` / `themerc-override`, превью
+- [ ] `lumen-ctl reload` / `lumen-ctl status` / `lumen-ctl restart panel`
+- [ ] Экран выбора сессии (`.desktop` для display manager) — опционально
+
+**Definition of Done:** можно запустить сессию `Lumen` из labwc/display manager,
+поменять тему и раскладку панели из GUI без ручного редактирования XML.
+
+---
+
+## Phase 7 — Полировка и релиз 0.1 (запланировано)
+
+**Девиз:** «Ultra-light не на словах, а в `ps_mem`».
+
+- [ ] Блокировка экрана и idle: `swayidle` / `swaylock` или `waylock` (проверить
+      поддержку `ext-session-lock-v1` в целевой версии labwc)
+- [ ] Порталы: скриншоты, шаринг экрана, file picker
+- [ ] Polkit-агент (отдельный крейт/бинарник или интеграция с существующим)
+- [ ] Скриншоты: `grim` + `slurp` + `wl-copy`, хоткеи
+- [ ] Буфер обмена: менеджер истории (позже)
+- [ ] Упаковка: PKGBUILD для Arch/AUR, бинарники в `~/.local/bin` или `/usr/bin`
+- [ ] Бенчмарки в CI/доке: RSS, idle CPU, время старта, размер бинарников
+- [ ] `cargo bloat` отчёт, профилирование, вычистка зависимостей
+- [ ] README-демо: скриншоты/гифка, инструкция по установке
+- [ ] Тег `v0.1.0`, changelog
+
+**Definition of Done:** свежая Arch-машина ставит Lumen одной командой, сессия
+запускается, бюджет ресурсов выполнен, есть демо и понятный troubleshooting.
+
+---
+
+## Backlog / идеи на потом
+
+- Свой фоновый слой (обои) на layer-shell вместо `swaybg` — только если реально нужно.
+- Виджеты: погода, MPRIS, заметки, буфер обмена, индикатор раскладки.
+- OSD для яркости через `brightnessctl` / `wlr-randr` / DDC.
+- `lumen-ctl doctor --json` для скриптов и CI.
+- Локализация UI (ru/en), `fluent` или самодельный словарь.
+- Экспериментальный `lumen-shell` единым бинарником для слабых машин (позже, если
+  раздельные процессы окажутся слишком дорогими).
+- Вклад в labwc: недостающие IPC/протоколы для панели (только апстримом, не форком).
+
+## Non-goals
+
+- Свой Wayland-композитор (для этого есть labwc, smithay, niri, cosmic).
+- Замена всех приложений (файловый менеджер, терминал, браузер — берём готовые).
+- X11-сессия.
+- Electron/webview в оболочке.
+- Поддержка каждого дистрибутива с первого дня (сначала Arch, потом остальные).
+
+## Рабочий процесс
+
+1. Перед задачей прочитать `ROADMAP.md` и нужный раздел `docs/ARCHITECTURE.md`.
+2. Одна сессия / один PR = одна задача из роадмапа.
+3. После кода: `./scripts/check.sh`, затем `cargo run -p lumen-ctl -- doctor`.
+4. Для UI-фаз: замер RSS до/после, скриншот в PR.
+5. Закрыл пункт — обнови чекбокс в `ROADMAP.md`.

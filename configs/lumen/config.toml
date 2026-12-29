@@ -1,0 +1,38 @@
+# ⚡ Lumen shell config — hot-reload friendly, human editable.
+# Файл-пример. Установка: ./scripts/install-session.sh
+# Путь: ${XDG_CONFIG_HOME:-~/.config}/lumen/config.toml
+
+[panel]
+height = 32
+position = "bottom" # "top" | "bottom"
+margin = 0
+background = "#1e1e2e"
+foreground = "#cdd6f4"
+accent = "#89b4fa"
+
+[panel.widgets]
+left = ["launcher", "workspaces", "tasks"]
+center = ["clock"]
+right = ["tray", "network", "volume", "battery", "power"]
+
+[panel.clock]
+format = "%H:%M" # %H:%M:%S — если очень хочется секунд
+tooltip_format = "%A, %d %B %Y"
+
+[launcher]
+terminal = "foot"
+max_results = 12
+fuzzy = true
+
+[notifications]
+timeout_ms = 5000
+dnd = false
+max_history = 100
+
+[osd]
+timeout_ms = 1500
+
+[theme]
+name = "Lumen"
+font = "Inter"
+mono_font = "JetBrains Mono"

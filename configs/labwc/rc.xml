@@ -1,0 +1,68 @@
+<?xml version="1.0"?>
+<!--
+  Lumen starter config for labwc.
+  Docs: https://labwc.github.io/labwc-config.5.html
+  Установка: ./scripts/install-session.sh (с бэкапом существующих файлов).
+-->
+<labwc_config>
+  <core>
+    <decoration>server</decoration>
+    <gap>0</gap>
+    <adaptiveSync>no</adaptiveSync>
+  </core>
+
+  <theme>
+    <name>Lumen</name>
+    <cornerRadius>10</cornerRadius>
+    <keepBorder>yes</keepBorder>
+    <dropShadows>no</dropShadows>
+    <dropShadowsOnTiled>no</dropShadowsOnTiled>
+    <font place="ActiveWindow">
+      <name>sans</name>
+      <size>10</size>
+      <weight>bold</weight>
+    </font>
+    <font place="InactiveWindow">
+      <name>sans</name>
+      <size>10</size>
+      <weight>normal</weight>
+    </font>
+    <font place="MenuHeader">
+      <name>sans</name>
+      <size>10</size>
+      <weight>bold</weight>
+    </font>
+    <font place="MenuItem">
+      <name>sans</name>
+      <size>10</size>
+    </font>
+    <font place="OnScreenDisplay">
+      <name>sans</name>
+      <size>10</size>
+    </font>
+  </theme>
+
+  <keyboard>
+    <!-- Штатные бинды labwc: A-Tab, A-F4, W-стрелки, аудио/яркость и т.д. -->
+    <default />
+
+    <!-- Тап по Super открывает лаунчер Lumen. -->
+    <keybind key="Super_L" onRelease="yes">
+      <action name="Execute" command="lumen-launcher" />
+    </keybind>
+
+    <!-- Super+Space — запасной вариант, если Super перехвачен чем-то ещё. -->
+    <keybind key="W-space">
+      <action name="Execute" command="lumen-launcher" />
+    </keybind>
+
+    <!-- Super+T — терминал. -->
+    <keybind key="W-t">
+      <action name="Execute" command="foot" />
+    </keybind>
+  </keyboard>
+
+  <mouse>
+    <default />
+  </mouse>
+</labwc_config>
