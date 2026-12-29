@@ -8,8 +8,8 @@
 |---|---|
 | Phase 0 — Bootstrap | завершена |
 | Phase 1 — Panel POC | POC, multi-output и fractional scale проверены; идёт 30-мин soak |
-| Phase 2 — Window ops | в работе: задачи и рабочие столы готовы; остальное запланировано |
-| Workspace | 9 крейтов собираются, 32 теста проходят |
+| Phase 2 — Window ops | в работе: задачи, столы, батарея, звук, сеть и зоны виджетов готовы |
+| Workspace | 9 крейтов собираются, 38 тестов проходят |
 | CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), статус — во вкладке Actions |
 | Публичный репозиторий | https://github.com/mars74da4p/lumen-de |
 
@@ -17,10 +17,10 @@
 
 - `cargo fmt --all -- --check` — без замечаний.
 - `cargo clippy --workspace --all-targets -- -D warnings` — без предупреждений.
-- `cargo test --workspace` — 32 теста: `lumen-common` (3), `lumen-config` (6),
-  `lumen-panel` (17), `lumen-session` (6).
+- `cargo test --workspace` — 38 тестов: `lumen-common` (3), `lumen-config` (6),
+  `lumen-panel` (23), `lumen-session` (6).
 - `cargo build --release --workspace` — собирается; release-бинарники:
-  `lumen-panel` ≈ 4.1 МБ, `lumen-session` ≈ 436 КБ, `lumen-ctl` ≈ 298 КБ,
+  `lumen-panel` ≈ 5.2 МБ (с `zbus`), `lumen-session` ≈ 436 КБ, `lumen-ctl` ≈ 298 КБ,
   заглушки ≈ 279 КБ.
 - `lumen-ctl doctor` печатает отчёт об окружении, бинарниках и конфигах.
 - Конфиги `configs/labwc/*.xml` и `configs/lumen/config.toml` проходят парсинг;
@@ -43,6 +43,13 @@
   (`configs/labwc/rc.xml`): панель показывает кнопки 1–4, активный стол
   подсвечен и подчёркнут, клик переключает стол (активность подтверждена
   отдельным клиентом `ext-workspace-v1`).
+- Системные виджеты проверены в headless labwc с реальными сервисами: UPower
+  (`DisplayDevice`: 97%, charging), NetworkManager (Wi-Fi, сила сигнала) и
+  PipeWire (`wpctl`, 43%, обновления через `pactl subscribe`) — в трее справа
+  видны иконки Wi-Fi, громкости с процентом и батареи с процентом. Зоны
+  `[panel.widgets]` работают: по умолчанию часы справа (Win10-вид), hot reload
+  с `center = ["clock"]` переносит часы в центр, порядок виджетов берётся из
+  конфига, неизвестные имена пропускаются.
 
 ## Замеры Phase 1 (release, вложенный/headless labwc)
 
@@ -89,10 +96,9 @@
 
 1. Phase 1: дождаться окончания 30-минутного soak и зафиксировать стабильность RSS/CPU.
    Multi-output, fractional scale и клики уже проверены.
-2. Phase 2: UPower/NetworkManager/PipeWire через `zbus`, зоны `left`/`center`/`right`
-   из `[panel.widgets]`.
-3. Phase 2: замеры RSS/CPU после добавления виджетов; деградация без сервисов
+2. Phase 2: замеры RSS/CPU после добавления виджетов; деградация без сервисов
    (нет UPower/NM/PipeWire) — виджет скрывается, ошибок в логе нет.
+3. Phase 2 (опционально): MPRIS-индикатор; затем Phase 3 — лаунчер.
 4. `lumen-session`: добавить остальные компоненты (notifyd и т.д.) по мере их готовности,
    D-Bus activation и systemd units — в Phase 6.
 
@@ -263,6 +269,38 @@
   (подтверждено `ext-workspace-v1`-клиентом: state=active у «Рабочее пространство 2»,
   подчёркивание сдвигается на x 84–111).
 - Тесты: 32 (3 + 6 + 17 + 6); `./scripts/check.sh` зелёный.
+- Обновлены `ROADMAP.md`, `docs/ARCHITECTURE.md`, `README.md`, `GUIDE.txt`.
+
+### 2026-12-29 — батарея, звук, сеть и зоны виджетов
+
+- Добавлен `crates/lumen-panel/src/status.rs`: три фоновых потока — батарея
+  (UPower `DisplayDevice`: `IsPresent`, `Percentage`, `State`, события
+  `PropertiesChanged` через `zbus` system bus), сеть (NetworkManager: `State`,
+  `GetDevices`, тип устройства и сила сигнала Wi-Fi через `Device.Wireless` /
+  `AccessPoint.Strength`), звук (`wpctl get-volume @DEFAULT_AUDIO_SINK@` +
+  `pactl subscribe` для событий; дочерний `pactl` получает `PR_SET_PDEATHSIG`
+  и не остаётся после выхода панели). Снимки идут в UI одним каналом
+  `StatusUpdate`; при недоступном сервисе соответствующий виджет скрывается,
+  в лог пишется одна строка `unavailable`.
+- Добавлен `crates/lumen-panel/src/icons.rs`: иконки 16×16 на canvas —
+  батарея с заполнением по проценту, динамик (волны или крест при mute),
+  Wi-Fi с числом дуг по силе сигнала / Ethernet-монитор.
+- В `app.rs` раскладка панели переведена на зоны `[panel.widgets]`
+  `left`/`center`/`right`: виджеты `launcher`, `workspaces`, `tasks`, `network`,
+  `volume`, `battery`, `clock`; неизвестные имена пропускаются. Значения по
+  умолчанию в `lumen-config` и `configs/lumen/config.toml` приведены к Win10:
+  `left = ["launcher", "workspaces", "tasks"]`, `center = []`,
+  `right = ["network", "volume", "battery", "clock"]`.
+- Зависимости `lumen-panel`: `zbus ~5.13` (ветка 5.13.x — MSRV Rust 1.85,
+  как у workspace; 6.x требует 1.89), `libc 0.2`.
+- Проверено в headless labwc: трей показывает Wi-Fi, громкость 43% и батарею
+  97% (charging); hot reload `center = ["clock"]`, `right = ["battery", "volume"]`
+  перестраивает панель без перезапуска. `lumen-panel` в Release ≈ 5.2 МБ.
+- Ресурсы: RSS ≈ 9.6 МБ, HWM ≈ 12.8 МБ, простой ≈ 0% CPU; деградация без
+  сервисов проверена (виджеты скрыты, по одной строке `unavailable` в логе).
+- Исправлен цикл hot reload в `watch.rs` (игнор `EventKind::Access`, фильтр по
+  `config.toml`/каталогу `lumen`), +2 теста.
+- Тесты: 38 (3 + 6 + 23 + 6); `./scripts/check.sh` зелёный.
 - Обновлены `ROADMAP.md`, `docs/ARCHITECTURE.md`, `README.md`, `GUIDE.txt`.
 
 ## Как продолжать работу

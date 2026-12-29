@@ -45,7 +45,7 @@
 | `lumen-config` | lib | 1 | схема и загрузка `config.toml` (serde + toml, лимит 256 КиБ, ошибки без паник) | — |
 | `lumen-ctl` | bin | 0 | диагностика (`doctor`), `version`, позже `status/reload` | CLI |
 | `lumen-session` | bin | 1 (v0), 6 | запуск компонентов, restart с backoff, env, логи, D-Bus activation | Wayland env, D-Bus |
-| `lumen-panel` | bin | 1–2, 5 | панель в стиле Windows 10: «Пуск», часы/дата, задачи (foreign-toplevel), рабочие столы (ext-workspace), hot reload; позже батарея, звук, сеть, трей | layer-shell на каждом выходе, inotify, `SIGUSR1`, `wlr-foreign-toplevel-management`, `ext-workspace-v1`, SNI, UPower, NM, PipeWire |
+| `lumen-panel` | bin | 1–2, 5 | панель в стиле Windows 10: «Пуск», часы/дата, задачи (foreign-toplevel), рабочие столы (ext-workspace), батарея/звук/сеть (UPower, NM, PipeWire), зоны виджетов, hot reload; позже трей | layer-shell на каждом выходе, inotify, `SIGUSR1`, `wlr-foreign-toplevel-management`, `ext-workspace-v1`, SNI, UPower, NM, PipeWire |
 | `lumen-launcher` | bin | 3 | запуск `.desktop`, поиск, иконки | layer-shell overlay + keyboard-exclusive, XDG dirs |
 | `lumen-notifyd` | bin | 4 | уведомления, история, DND | `org.freedesktop.Notifications`, layer-shell overlay |
 | `lumen-osd` | bin | 4 | OSD громкость/яркость | layer-shell overlay + D-Bus/CLI триггеры |
@@ -135,12 +135,18 @@
 - `[panel.clock]`: `format` (`%H:%M`), `date_format` (`%d.%m.%Y`; пустая строка скрывает
   дату), `tooltip_format` (зарезервировано). Невалидный `strftime`-шаблон заменяется
   безопасным значением по умолчанию, а не роняет панель.
-- `[panel.widgets]`: списки `left`/`center`/`right` (пока описаны в схеме и примере,
-  рендер Phase 1 использует фиксированную раскладку в стиле Windows 10).
+- `[panel.widgets]`: списки `left`/`center`/`right` с именами виджетов `launcher`,
+  `workspaces`, `tasks`, `network`, `volume`, `battery`, `clock`; порядок в списке
+  задаёт порядок на панели, неизвестные имена пропускаются. По умолчанию
+  Win10-раскладка: `left = ["launcher", "workspaces", "tasks"]`, `center = []`,
+  `right = ["network", "volume", "battery", "clock"]` (часы справа).
 - Неизвестные ключи и секции игнорируются; размер файла ограничен 256 КиБ.
 - При старте ошибка конфига логируется в stderr, панель поднимается со значениями по
   умолчанию. При hot reload (inotify по каталогу/файлу, debounce 150 мс, а также
   `SIGUSR1`) ошибка логируется, а предыдущий рабочий конфиг сохраняется.
+  Watcher реагирует только на изменения `config.toml` (и создание каталога
+  `lumen`), `Access`-события игнорируются, чтобы чтение конфига не вызывало
+  цикл перезагрузок.
 - Изменение `height`, `position` или `margin` применяется на лету через
   `AnchorSizeChange`/`MarginChange`/`ExclusiveZoneChange` (`iced_layershell`).
 
@@ -179,6 +185,14 @@ Wayland-подключением (calloop + `calloop-wayland-source`) и про�
 источника задач и не смешивается с подключением `iced_layershell`. Наружу поток
 отдаёт снимки `Vec<TaskInfo>` через `smol::channel`, команды (активация/сворачивание)
 получает через calloop-channel; при недоступном протоколе панель работает без задач.
+Системные виджеты (`lumen-panel/src/status.rs`) устроены так же: три фоновых
+потока (UPower `DisplayDevice` + `PropertiesChanged`; NetworkManager `State` /
+`GetDevices` / тип устройства / сила сигнала Wi-Fi через `AccessPoint`; звук —
+`wpctl get-volume @DEFAULT_AUDIO_SINK@` + `pactl subscribe`) шлют снимки
+`StatusUpdate` в UI через один `smol::channel`; при недоступном сервисе виджет
+скрывается и в лог пишется одна строка `unavailable`. Иконки (`icons.rs`)
+рисуются на canvas 16×16: батарея с заполнением, динамик (волны/крест при mute),
+Wi-Fi с числом дуг по силе сигнала или Ethernet-монитор.
 По той же схеме устроен пейджер рабочих столов `lumen-panel/src/workspaces.rs`
 (`ext-workspace-v1`, свой поток и подключение): снимок `Vec<WorkspaceInfo>`,
 команда `Activate(id)` → `activate` + `commit`; при отсутствии протокола пейджер
