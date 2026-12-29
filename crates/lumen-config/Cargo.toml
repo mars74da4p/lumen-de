@@ -1,0 +1,13 @@
+[package]
+name = "lumen-config"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Configuration schema and loader for the Lumen desktop shell"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+toml = "1"

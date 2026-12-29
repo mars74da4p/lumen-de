@@ -2,13 +2,17 @@
 # Файл-пример. Установка: ./scripts/install-session.sh
 # Путь: ${XDG_CONFIG_HOME:-~/.config}/lumen/config.toml
 
+# Оформление панели — в духе панели задач Windows 10:
+# плоская тёмная полоса во всю ширину, кнопка «Пуск» слева,
+# системный трей с часами и датой справа.
+
 [panel]
-height = 32
+height = 40
 position = "bottom" # "top" | "bottom"
 margin = 0
-background = "#1e1e2e"
-foreground = "#cdd6f4"
-accent = "#89b4fa"
+background = "#202020"
+foreground = "#ffffff"
+accent = "#0078d7"
 
 [panel.widgets]
 left = ["launcher", "workspaces", "tasks"]
@@ -16,7 +20,8 @@ center = ["clock"]
 right = ["tray", "network", "volume", "battery", "power"]
 
 [panel.clock]
-format = "%H:%M" # %H:%M:%S — если очень хочется секунд
+format = "%H:%M" # верхняя строка трея; %H:%M:%S — если очень хочется секунд
+date_format = "%d.%m.%Y" # нижняя строка трея; пустая строка — скрыть дату
 tooltip_format = "%A, %d %B %Y"
 
 [launcher]

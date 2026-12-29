@@ -22,12 +22,16 @@ pub struct LumenPaths {
     pub config_home: PathBuf,
     /// `${XDG_DATA_HOME:-$HOME/.local/share}`.
     pub data_home: PathBuf,
+    /// `${XDG_STATE_HOME:-$HOME/.local/state}`.
+    pub state_home: PathBuf,
     /// Lumen's own config directory (`<config_home>/lumen`).
     pub config_dir: PathBuf,
     /// labwc config directory (`<config_home>/labwc`).
     pub labwc_config_dir: PathBuf,
     /// labwc theme directory for the Lumen theme.
     pub theme_dir: PathBuf,
+    /// Lumen state directory (`<state_home>/lumen`), holds logs.
+    pub state_dir: PathBuf,
 }
 
 impl LumenPaths {
@@ -38,18 +42,22 @@ impl LumenPaths {
         let home_dir = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
         let config_home = xdg_dir("XDG_CONFIG_HOME").unwrap_or_else(|| home_dir.join(".config"));
         let data_home = xdg_dir("XDG_DATA_HOME").unwrap_or_else(|| home_dir.join(".local/share"));
+        let state_home = xdg_dir("XDG_STATE_HOME").unwrap_or_else(|| home_dir.join(".local/state"));
 
         let config_dir = config_home.join("lumen");
         let labwc_config_dir = config_home.join("labwc");
         let theme_dir = data_home.join("themes").join(SESSION_DESKTOP).join("labwc");
+        let state_dir = state_home.join("lumen");
 
         Self {
             home_dir,
             config_home,
             data_home,
+            state_home,
             config_dir,
             labwc_config_dir,
             theme_dir,
+            state_dir,
         }
     }
 
@@ -57,6 +65,12 @@ impl LumenPaths {
     #[must_use]
     pub fn config_file(&self) -> PathBuf {
         self.config_dir.join("config.toml")
+    }
+
+    /// Path to the session supervisor log file.
+    #[must_use]
+    pub fn session_log(&self) -> PathBuf {
+        self.state_dir.join("session.log")
     }
 }
 
@@ -90,6 +104,33 @@ pub fn banner() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xdg_paths_are_derived_from_config_and_data_homes() {
+        let paths = LumenPaths {
+            home_dir: PathBuf::from("/home/user"),
+            config_home: PathBuf::from("/home/user/.config"),
+            data_home: PathBuf::from("/home/user/.local/share"),
+            state_home: PathBuf::from("/home/user/.local/state"),
+            config_dir: PathBuf::from("/home/user/.config/lumen"),
+            labwc_config_dir: PathBuf::from("/home/user/.config/labwc"),
+            theme_dir: PathBuf::from("/home/user/.local/share/themes/Lumen/labwc"),
+            state_dir: PathBuf::from("/home/user/.local/state/lumen"),
+        };
+        assert_eq!(
+            paths.config_file(),
+            PathBuf::from("/home/user/.config/lumen/config.toml")
+        );
+        assert_eq!(
+            paths.session_log(),
+            PathBuf::from("/home/user/.local/state/lumen/session.log")
+        );
+        let from_env = LumenPaths::from_env();
+        assert_eq!(
+            from_env.config_file(),
+            from_env.config_dir.join("config.toml")
+        );
+    }
 
     #[test]
     fn detects_labwc_in_desktop_list() {
