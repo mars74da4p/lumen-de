@@ -54,27 +54,38 @@
 
 ---
 
-## Phase 1 — Панель, которая не стыдно показать (следующая)
+## Phase 1 — Панель, которая не стыдно показать (POC готов)
 
 **Девиз:** «Layer-shell, часы, и ничего лишнего».
 
+Статус на 2026-12-29: POC реализован и проверен во вложенном labwc (скриншоты,
+hot reload, `SIGUSR1`, рестарт панели). Замеры release-сборки — в `docs/STATUS.md`.
+Открыто: multi-output / fractional scale и 30-минутный soak-тест.
+
 Задачи:
 
-- [ ] Выбрать и зафиксировать UI-стек: **Iced + `iced_layershell` + `tiny-skia`**
+- [x] Выбрать и зафиксировать UI-стек: **Iced 0.14 + `iced_layershell` 0.19 + `tiny-skia`**
       (запасной вариант — GTK4 + Relm4 + `gtk4-layer-shell`, если Iced упрётся в IME/трей)
-- [ ] Подключить `wayland-client` / `smithay-client-toolkit` / `calloop`
-- [ ] Создать layer-shell surface: anchor bottom (или top), exclusive zone = высота панели
-- [ ] Отрисовать первую панель: фон, скругления, тень (без фанатизма)
-- [ ] Виджет «Часы»: обновление раз в минуту, выравнивание по границе минуты
-- [ ] Кнопка «Меню» → запуск `lumen-launcher` (пока хотя бы `Command::new`)
-- [ ] Чтение `~/.config/lumen/config.toml` (serde + toml), hot reload по inotify
-- [ ] Обработка нескольких выходов (output scale / fractional scale хотя бы не ломаться)
-- [ ] `lumen-session` v0: запуск панели, лог в `~/.local/state/lumen/session.log`,
-      перезапуск упавшей панели с backoff
-- [ ] Замер: RSS панели ≤ 40 МБ, idle CPU ~0%, старт < 300 мс
+- [x] Подключить Wayland-стек: `wayland-client` / `smithay-client-toolkit` / `calloop`
+      (приходят транзитивно через `iced_layershell`, напрямую не дублируются)
+- [x] Создать layer-shell surface: anchor bottom/top + left/right, exclusive zone = высота панели
+- [x] Отрисовать первую панель в духе **Windows 10**: плоская тёмная полоса, без
+      скруглений и тени, кнопка «Пуск» с логотипом 2×2 слева, трей с часами и датой справа
+- [x] Виджет «Часы»: обновление раз в минуту, выравнивание по границе минуты
+- [x] Кнопка «Меню» → запуск `lumen-launcher` (пока `Command::new`, дочерний процесс
+      переиспользуется отдельным потоком, чтобы не оставлять зомби)
+- [x] Чтение `~/.config/lumen/config.toml` (serde + toml), hot reload по inotify и по `SIGUSR1`
+- [ ] Обработка нескольких выходов (output scale / fractional scale хотя бы не ломаться) —
+      POC проверен на одном выходе; multi-output и fractional scale остаются на после POC
+- [x] `lumen-session` v0: запуск панели, лог в `~/.local/state/lumen/session.log`,
+      перезапуск упавшей панели с backoff (1 → 2 → 4 → 8 → 16 → 30 с)
+- [x] Замер release-сборки: RSS ≈ 8.6–8.9 МБ, idle CPU 0.00%, первый кадр ≈ 6 мс
+      (цель: RSS ≤ 40 МБ, idle CPU ~0%, старт < 300 мс)
 
-**Definition of Done:** в labwc-сессии на экране висит панель с часами и кнопкой меню,
-переживает `SIGUSR1`/reload конфига, не течёт по памяти на 30-минутном прогоне.
+**Definition of Done POC:** в labwc-сессии на экране висит панель с часами и кнопкой «Пуск»,
+переживает `SIGUSR1`/reload конфига и `kill -9` (перезапуск через `lumen-session`).
+Перед закрытием фазы: 30-минутный soak-тест без роста памяти и проверка на нескольких
+выходах / fractional scale.
 
 **Риски:** IME/`text-input-v3` для лаунчера, масштабирование, отсутствие опыта с
 `iced_layershell` — поэтому Phase 1 начинается с минимального POC.

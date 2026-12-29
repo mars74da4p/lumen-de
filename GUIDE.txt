@@ -1,10 +1,10 @@
 LUMEN — ГАЙД: КАК РАБОТАТЬ, КОДИТЬ И ТЕСТИРОВАТЬ DE
 =====================================================
 
-Сразу честно: сейчас в репозитории Phase 0 — каркас, конфиги, lumen-ctl и
-заглушки компонентов. Реальный DE начнётся с Phase 1 (панель). Поэтому часть
-команд ниже — это то, как ты будешь разрабатывать и тестировать, когда код
-появится; кое-что работает уже сейчас.
+Сейчас в репозитории Phase 1 роадмапа закрыта как POC: есть рабочая панель
+(lumen-panel) в стиле Windows 10, загрузчик конфига (lumen-config) и супервизор
+(lumen-session v0). Остальные компоненты — заглушки. Часть команд ниже описывает
+рабочий цикл, который используется по мере появления кода.
 
 
 1. БЫСТРЫЙ СТАРТ
@@ -41,8 +41,9 @@ X11/XFCE. Это нормально: для разработки мы можем
     ~/lumen-de/
     ├── crates/
     │   ├── lumen-common/      общие пути XDG, константы, хелперы
+    │   ├── lumen-config/      схема и загрузка config.toml (serde + toml)
     │   ├── lumen-ctl/         CLI: doctor / version / help
-    │   ├── lumen-panel/       панель (Phase 1)
+    │   ├── lumen-panel/       панель (Phase 1 POC, Windows 10 style)
     │   ├── lumen-launcher/    лаунчер (Phase 3)
     │   ├── lumen-notifyd/     уведомления (Phase 4)
     │   ├── lumen-osd/         OSD (Phase 4)
@@ -189,13 +190,17 @@ X11/XFCE. Это нормально: для разработки мы можем
 
 УРОВЕНЬ 3. ЗАПУСК БИНАРНИКА БЕЗ GUI
 
-Сейчас заглушки можно проверить так:
+Панель и сессию можно проверить без композитора:
 
-    cargo run -p lumen-panel      # печатает, что Phase 1 ещё не реализована
-    cargo run -p lumen-ctl -- doctor
+    ./target/debug/lumen-panel --version
+    ./target/debug/lumen-panel --check-config --config configs/lumen/config.toml
+    ./target/debug/lumen-panel --help
+    ./target/debug/lumen-session --help
 
-Когда появится реальный код, у демонов появятся полезные флаги вроде
---version, --check-config, --print-config — тестируй их без labwc.
+`--check-config` парсит TOML и цвета, печатает `config ok` или ошибку и выходит.
+Для запуска в labwc используйте `lumen-session` — он сам найдёт `lumen-panel`
+рядом с собой (или в PATH), поднимет панель, запишет лог в
+`~/.local/state/lumen/session.log` и перезапустит её при падении.
 
 УРОВЕНЬ 4. ВЛОЖЕННЫЙ LABWC (БЕЗОПАСНЫЙ СПОСОБ)
 
@@ -213,9 +218,13 @@ X11/XFCE. Это нормально: для разработки мы можем
 
 Запусти вложенный labwc с нашим тестовым конфигом и нашими бинарниками в PATH:
 
+    mkdir -p /tmp/lumen-test/config /tmp/lumen-test/state
+    chmod 700 /tmp/lumen-test /tmp/lumen-test/config /tmp/lumen-test/state
+    cp -r configs/lumen /tmp/lumen-test/config/
+    XDG_RUNTIME_DIR=/tmp/lumen-test XDG_CONFIG_HOME=/tmp/lumen-test/config \
+    XDG_STATE_HOME=/tmp/lumen-test/state \
     PATH="$PWD/target/debug:$PATH" \
-    WLR_BACKENDS=x11 \
-    WLR_RENDERER=pixman \
+    WLR_BACKENDS=x11 WLR_RENDERER=pixman WLR_X11_OUTPUTS=1 \
     labwc -C "$PWD/configs/labwc" -d
 
 Что это делает:
@@ -223,20 +232,24 @@ X11/XFCE. Это нормально: для разработки мы можем
     твой ~/.config/labwc;
   - -d — подробные логи в терминал;
   - PATH="$PWD/target/debug:$PATH" — autostart и хоткеи (lumen-launcher,
-    lumen-panel) находят только что собранные бинарники;
-  - WLR_BACKENDS=x11 — labwc открывается окном в XFCE, а не захватывает экран.
+    lumen-session/lumen-panel) находят только что собранные бинарники;
+  - WLR_BACKENDS=x11 — labwc открывается окном в X11-сессии, а не захватывает экран;
+  - отдельные XDG_RUNTIME_DIR/CONFIG_HOME/STATE_HOME — тестовый Wayland-сокет,
+    конфиг и лог не пересекаются с реальной сессией.
 
 Внутри вложенного labwc:
   - открой терминал: Super+T (или Super+Return — стандартный бинд labwc,
     если установлен foot);
-  - запусти компонент вручную:
+  - запусти компонент вручную (нужно выставить XDG_RUNTIME_DIR и WAYLAND_DISPLAY
+    из тестового окружения):
 
-        lumen-panel
+        lumen-panel --config /tmp/lumen-test/config/lumen/config.toml
 
-    или просто перезапусти labwc — autostart подхватит lumen-panel /
-    lumen-session из PATH;
-  - lumen-ctl doctor внутри labwc должен показать WAYLAND_DISPLAY и
-    labwc-сессию.
+    или просто перезапусти labwc — autostart подхватит lumen-session из PATH;
+  - скриншот вывода: `grim /tmp/lumen-test/shot.png` (с теми же XDG_RUNTIME_DIR
+    и WAYLAND_DISPLAY);
+  - liveness/hot reload: `kill -USR1 $(pgrep -n lumen-panel)` перечитывает конфиг;
+    `kill -9 $(pgrep -n lumen-panel)` проверяет перезапуск через lumen-session.
 
 Полезные вещи:
 
@@ -287,13 +300,16 @@ X11/XFCE. Это нормально: для разработки мы можем
 6. ЧТО ПРОВЕРЯТЬ У КОМПОНЕНТОВ (ЧЕКЛИСТ)
 -----------------------------------------
 
-ПАНЕЛЬ (lumen-panel)
-  [ ] видна в labwc, занимает нижнюю/верхнюю зону, окна её не перекрывают;
-  [ ] часы тикают на границе минуты, CPU в простое ~0%;
-  [ ] кнопка меню запускает лаунчер;
-  [ ] изменение config.toml подхватывается без перезапуска (hot reload);
-  [ ] нет паники, если нет UPower/NetworkManager/PipeWire;
-  [ ] 30 минут работы — RSS не растёт.
+ПАНЕЛЬ (lumen-panel) — Phase 1 POC
+  [x] видна в labwc, занимает нижнюю/верхнюю зону, окна её не перекрывают;
+  [x] стиль Windows 10: плоская тёмная полоса 40 px, кнопка «Пуск» 2×2 слева,
+      часы/дата в две строки справа (настраивается в [panel]);
+  [x] часы тикают на границе минуты, CPU в простое ~0%;
+  [x] кнопка «Пуск» запускает lumen-launcher (дочерний процесс переиспользуется);
+  [x] изменение config.toml подхватывается без перезапуска (hot reload + SIGUSR1);
+  [x] невалидный конфиг не роняет панель (логируется, остаётся прошлый);
+  [ ] 30 минут работы — RSS не растёт (запланировано);
+  [ ] несколько выходов / fractional scale (запланировано).
 
 ЛАУНЧЕР (lumen-launcher)
   [ ] открывается по Super / Super+Space;
@@ -307,10 +323,10 @@ X11/XFCE. Это нормально: для разработки мы можем
   [ ] busctl --user list | grep -i lumen показывает сервис;
   [ ] действия, replaces_id, таймаут, DND работают.
 
-СЕССИЯ (lumen-session)
-  [ ] запускает компоненты и пишет лог;
-  [ ] kill -9 панели → перезапуск с backoff;
-  [ ] корректно завершает детей по SIGTERM.
+СЕССИЯ (lumen-session) — v0
+  [x] запускает панель и пишет лог в ~/.local/state/lumen/session.log;
+  [x] kill -9 панели → перезапуск с backoff (1→2→4→8→16→30 с);
+  [x] корректно завершает панель по SIGTERM/SIGINT (2 с на graceful, затем SIGKILL).
 
 РЕСУРСЫ
 
@@ -419,6 +435,5 @@ RUST
 
         sudo pacman -S --needed foot swaybg wayland-utils grim slurp wl-clipboard
 
-  3. Начать Phase 1: добавить зависимости в lumen-panel, сделать минимальный
-     layer-shell surface с часами и кнопкой меню, затем запустить вложенный
-     labwc командой выше и проверить.
+  3. Продолжить Phase 1: multi-output/fractional scale, 30-минутный soak,
+     затем Phase 2 (задачи, батарея, звук, сеть).

@@ -17,7 +17,7 @@
 [![Wayland](https://img.shields.io/badge/Wayland-native-ffbc00?style=for-the-badge&logo=wayland&logoColor=black)](https://wayland.freedesktop.org/)
 [![labwc](https://img.shields.io/badge/compositor-labwc-1793d1?style=for-the-badge&logo=linux&logoColor=white)](https://labwc.github.io/)
 [![License](https://img.shields.io/badge/license-MIT-22c55e?style=for-the-badge)](LICENSE)
-[![Status](https://img.shields.io/badge/status-phase_0_scaffold-facc15?style=for-the-badge)](ROADMAP.md)
+[![Status](https://img.shields.io/badge/status-phase_1_panel_poc-22c55e?style=for-the-badge)](ROADMAP.md)
 
 </div>
 
@@ -28,7 +28,8 @@ Wayland-композитора **labwc**. Композитор остаётся 
 wlroots, layer-shell, XWayland, темы и управление окнами. Lumen добавляет то,
 чего ему не хватает для цельности рабочего окружения:
 
-- **панель** (`lumen-panel`) — часы, задачи, трей, сеть, звук, батарея;
+- **панель** (`lumen-panel`) — в духе панели задач Windows 10: плоская тёмная полоса,
+  кнопка «Пуск», часы и дата; дальше — задачи, трей, сеть, звук, батарея;
 - **лаунчер** (`lumen-launcher`) — `.desktop`-приложения, fuzzy-поиск, иконки;
 - **уведомления** (`lumen-notifyd`) — `org.freedesktop.Notifications`, история, DND;
 - **OSD** (`lumen-osd`) — громкость и яркость;
@@ -43,15 +44,16 @@ wlroots, layer-shell, XWayland, темы и управление окнами. L
 | Компонент | Статус | Комментарий |
 |---|---|---|
 | `lumen-common` | готово | общие пути, константы, хелперы |
+| `lumen-config` | готово | загрузка и проверка `config.toml` (serde + toml) |
 | `lumen-ctl` | готово | `doctor`: проверяет окружение, бинарники и конфиги |
 | `configs/labwc/*` | готово | стартовые `rc.xml`, `menu.xml`, `autostart`, `environment` |
 | `themes/Lumen` | готово | тема labwc в палитре Catppuccin Mocha |
-| `lumen-panel` | заглушка | Phase 1: layer-shell панель на Iced |
+| `lumen-panel` | POC | layer-shell панель в стиле Windows 10: часы, дата, кнопка «Пуск», hot reload |
+| `lumen-session` | v0 | супервизор панели: лог, перезапуск с backoff, SIGTERM |
 | `lumen-launcher` | заглушка | Phase 3 |
 | `lumen-notifyd` | заглушка | Phase 4 |
 | `lumen-osd` | заглушка | Phase 4 |
 | `lumen-settings` | заглушка | Phase 6 |
-| `lumen-session` | заглушка | Phase 1 (v0) / Phase 6 |
 
 Актуальный статус и чекбоксы — в [`ROADMAP.md`](ROADMAP.md).
 
@@ -66,7 +68,13 @@ cd ~/lumen-de
 # 2. Проверить, что окружение готово к labwc
 cargo run -p lumen-ctl -- doctor
 
-# 3. Опционально: поставить стартовые конфиги в XDG-директории (с бэкапом)
+# 3. Проверить конфиг панели без запуска графики
+./target/debug/lumen-panel --check-config --config configs/lumen/config.toml
+
+# 4. Запустить сессию (в labwc или вложенном labwc — см. GUIDE.txt)
+lumen-session
+
+# 5. Опционально: поставить стартовые конфиги в XDG-директории (с бэкапом)
 ./scripts/install-session.sh
 ```
 
@@ -109,7 +117,7 @@ cargo run -p lumen-ctl -- version           # версия
 | Фаза | Название | Статус |
 |---|---|---|
 | 0 | **Bootstrap** — workspace, документация, конфиги, `lumen-ctl`, CI | готово |
-| 1 | **Panel** — layer-shell панель, часы, меню, hot reload | следующая |
+| 1 | **Panel** — layer-shell панель в стиле Windows 10, часы, hot reload | POC готов |
 | 2 | **Window ops** — задачи, батарея, звук, сеть | запланировано |
 | 3 | **Launcher** — `.desktop`, fuzzy-поиск, иконки | запланировано |
 | 4 | **Notifyd + OSD** — уведомления, история, DND, OSD | запланировано |
@@ -148,10 +156,10 @@ cargo run -p lumen-ctl -- version           # версия
 |---|---|
 | Композитор | **labwc** (не наш, не трогаем) |
 | Язык | **Rust 2024 edition**, MSRV 1.85 |
-| Wayland | `smithay-client-toolkit`, `wayland-client`, `calloop` |
-| UI | **Iced** + `iced_layershell` + `tiny-skia` (план) |
+| Wayland | `wayland-client` / `smithay-client-toolkit` / `calloop` через `iced_layershell` |
+| UI | **Iced 0.14** + `iced_layershell` 0.19 + `tiny-skia` (software renderer) |
 | D-Bus | `zbus` (план) |
-| Конфиги | `serde` + `toml` (план) |
+| Конфиги | `serde` + `toml` (используется в `lumen-config`) |
 | Сборка | release: `lto = "fat"`, `panic = "abort"`, `strip = true`, `opt-level = "s"` |
 
 ## Лицензия

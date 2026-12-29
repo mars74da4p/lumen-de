@@ -42,9 +42,10 @@
 | Крейт / бинарник | Тип | Фаза | Ответственность | Внешние интерфейсы |
 |---|---|---|---|---|
 | `lumen-common` | lib | 0 | XDG-пути (`LumenPaths`), константы, общие типы конфигов/IPC (позже) | — |
+| `lumen-config` | lib | 1 | схема и загрузка `config.toml` (serde + toml, лимит 256 КиБ, ошибки без паник) | — |
 | `lumen-ctl` | bin | 0 | диагностика (`doctor`), `version`, позже `status/reload` | CLI |
 | `lumen-session` | bin | 1 (v0), 6 | запуск компонентов, restart с backoff, env, логи, D-Bus activation | Wayland env, D-Bus |
-| `lumen-panel` | bin | 1–2, 5 | панель: часы, меню, задачи, батарея, звук, сеть, трей | layer-shell, foreign-toplevel, SNI, UPower, NM, PipeWire |
+| `lumen-panel` | bin | 1–2, 5 | панель в стиле Windows 10: «Пуск», часы/дата, hot reload; позже задачи, батарея, звук, сеть, трей | layer-shell, inotify, `SIGUSR1`, foreign-toplevel, SNI, UPower, NM, PipeWire |
 | `lumen-launcher` | bin | 3 | запуск `.desktop`, поиск, иконки | layer-shell overlay + keyboard-exclusive, XDG dirs |
 | `lumen-notifyd` | bin | 4 | уведомления, история, DND | `org.freedesktop.Notifications`, layer-shell overlay |
 | `lumen-osd` | bin | 4 | OSD громкость/яркость | layer-shell overlay + D-Bus/CLI триггеры |
@@ -54,13 +55,19 @@
 
 - **Супервизор:** `lumen-session` запускает дочерние процессы и перезапускает упавшие
   с экспоненциальным backoff (1s → 2s → 4s → max 30s). Панель не должна ронять сессию.
-- **Логи:** `~/.local/state/lumen/<component>.log` (или journald, если есть systemd).
+- **Логи:** `~/.local/state/lumen/session.log` (stdout/stderr компонентов дописываются
+  туда же); позже возможен journald, если есть systemd.
+- **Супервизор v0 (Phase 1):** `lumen-session` запускает только `lumen-panel`
+  (бинарник ищется рядом с `lumen-session`, затем в `PATH`), пишет старт/выход/перезапуск
+  в лог, перезапускает упавшую панель с backoff 1 → 2 → 4 → 8 → 16 → 30 с (сброс после
+  30 с стабильной работы), по `SIGTERM`/`SIGINT` шлёт панели `SIGTERM`, ждёт 2 с и
+  добивает `SIGKILL`. Флаги: `--panel <PATH>`, `--log <PATH>`.
 - **Никакого root:** всё работает от пользователя. Polkit-агент — отдельный компонент,
   не входит в ядро оболочки.
 - **Single instance:** панель/лаунчер/notifyd используют D-Bus name или lock-файл в
   `$XDG_RUNTIME_DIR/lumen/`, чтобы не запускаться дважды.
-- **Один бинарник = один крейт.** Общая логика — в `lumen-common` и будущих
-  `lumen-config` / `lumen-theme` / `lumen-ipc`.
+- **Один бинарник = один крейт.** Общая логика — в `lumen-common`, `lumen-config`
+  и будущих `lumen-theme` / `lumen-ipc`.
 
 ## 4. Wayland-протоколы
 
@@ -118,6 +125,23 @@
 | Обои | `~/.config/lumen/wallpaper` (файл-путь или сам файл — уточнить) | Lumen |
 | Иконки | системная тема иконок (XDG icon theme) | freedesktop |
 
+### Формат `config.toml` (Phase 1)
+
+- `[panel]`: `height` (по умолчанию 40), `position` (`"bottom"`/`"top"`), `margin`,
+  `background` (по умолчанию `#202020`), `foreground` (`#ffffff`), `accent` (`#0078d7`).
+  Цвета задаются как `#rrggbb` или `#rgb`; неверный цвет — ошибка загрузки.
+- `[panel.clock]`: `format` (`%H:%M`), `date_format` (`%d.%m.%Y`; пустая строка скрывает
+  дату), `tooltip_format` (зарезервировано). Невалидный `strftime`-шаблон заменяется
+  безопасным значением по умолчанию, а не роняет панель.
+- `[panel.widgets]`: списки `left`/`center`/`right` (пока описаны в схеме и примере,
+  рендер Phase 1 использует фиксированную раскладку в стиле Windows 10).
+- Неизвестные ключи и секции игнорируются; размер файла ограничен 256 КиБ.
+- При старте ошибка конфига логируется в stderr, панель поднимается со значениями по
+  умолчанию. При hot reload (inotify по каталогу/файлу, debounce 150 мс, а также
+  `SIGUSR1`) ошибка логируется, а предыдущий рабочий конфиг сохраняется.
+- Изменение `height`, `position` или `margin` применяется на лету через
+  `AnchorSizeChange`/`MarginChange`/`ExclusiveZoneChange` (`iced_layershell`).
+
 ### Порядок старта сессии
 
 1. Display manager / TTY запускает `labwc` (с нашим config-dir или установленными конфигами).
@@ -126,22 +150,31 @@
    - экспортирует `XDG_CURRENT_DESKTOP=labwc`, `XDG_SESSION_DESKTOP=Lumen`,
      `XDG_SESSION_TYPE=wayland`;
    - запускает `lumen-session` (если установлен) или fallback-компоненты.
-4. `lumen-session` поднимает `lumen-notifyd`, `lumen-panel` (позже — остальные).
+4. `lumen-session` поднимает `lumen-panel` (позже — остальные компоненты).
 5. `lumen-panel` занимает exclusive zone, `lumen-notifyd` регистрирует D-Bus name.
 
 ### Порядок выключения
 
-`lumen-session` получает сигнал/команду → шлёт SIGTERM детям → ждёт ≤ 2 с → SIGKILL →
-labwc завершает сессию.
+`lumen-session` получает `SIGTERM`/`SIGINT` → шлёт `SIGTERM` панели → ждёт ≤ 2 с →
+`SIGKILL` → labwc завершает сессию.
 
 ## 7. UI-стек
 
-**Решение по умолчанию:** Iced + `iced_layershell` + `tiny-skia` (software renderer).
+**Зафиксировано в Phase 1:** Iced 0.14 + `iced_layershell` 0.19.1 + `tiny-skia` (software
+renderer), executor `smol`, фичи `iced`: `tiny-skia`, `crisp`, `smol`, `wayland`.
+Клиент Wayland (`wayland-client`, `smithay-client-toolkit`, `calloop`) подключается
+транзитивно через `iced_layershell`; clipboard worker отключён (`disable_clipboard()`).
 
 Почему:
 - один язык и один стек на все компоненты;
 - `tiny-skia` не требует GPU и предсказуем по памяти (важно для VM/слабых машин);
 - `iced_layershell` умеет layer-shell, anchor, margins, exclusive zone, keyboard exclusivity.
+
+Внешний вид панели (Phase 1, по требованию заказчика) — в духе панели задач
+**Windows 10**: плоская тёмная полоса во всю ширину, высота 40 px, без скруглений и тени;
+слева кнопка «Пуск» с логотипом-сеткой 2×2 из четырёх квадратов акцентного цвета;
+справа системный трей: время и дата в две строки (12 px), выровнены вправо.
+Hover/pressed кнопки — полупрозрачная белая подсветка.
 
 Риски и запасной план:
 - IME/`text-input-v3` и accessibility в Iced слабее, чем в GTK4;
