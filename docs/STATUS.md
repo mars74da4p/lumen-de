@@ -173,6 +173,9 @@ multi-output ещё не проводились.
   - backoff на скрипте, падающем с кодом 3: 1, 2, 4, 8 с.
 - Открыто: multi-output/fractional scale, 30-минутный soak, проверка клика по кнопке
   «Пуск» живым кликом.
+- CI: в workflow добавлена установка системных зависимостей сборки
+  (`libwayland-dev`, `libxkbcommon-dev`) — без них `smithay-client-toolkit` не находит
+  `xkbcommon.pc` на `ubuntu-latest`.
 
 ## Как продолжать работу
 

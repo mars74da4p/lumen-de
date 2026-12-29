@@ -21,6 +21,12 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev libxkbcommon-dev
+
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
