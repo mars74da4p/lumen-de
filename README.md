@@ -31,8 +31,8 @@ wlroots, layer-shell, XWayland, темы и управление окнами. L
 чего ему не хватает для цельности рабочего окружения:
 
 - **панель** (`lumen-panel`) — в духе панели задач Windows 10: плоская тёмная полоса,
-  кнопка «Пуск», задачи запущенных окон, часы и дата; панель на каждом выходе;
-  дальше — рабочие столы, трей, сеть, звук, батарея;
+  кнопка «Пуск», рабочие столы, задачи запущенных окон, часы и дата; панель на каждом
+  выходе; дальше — трей, сеть, звук, батарея;
 - **лаунчер** (`lumen-launcher`) — `.desktop`-приложения, fuzzy-поиск, иконки;
 - **уведомления** (`lumen-notifyd`) — `org.freedesktop.Notifications`, история, DND;
 - **OSD** (`lumen-osd`) — громкость и яркость;
@@ -51,7 +51,7 @@ wlroots, layer-shell, XWayland, темы и управление окнами. L
 | `lumen-ctl` | готово | `doctor`: проверяет окружение, бинарники и конфиги |
 | `configs/labwc/*` | готово | стартовые `rc.xml`, `menu.xml`, `autostart`, `environment` |
 | `themes/Lumen` | готово | тема labwc в палитре Catppuccin Mocha |
-| `lumen-panel` | POC + задачи | layer-shell панель в стиле Windows 10: «Пуск», задачи (foreign-toplevel), часы/дата, мульти-выход, fractional scale, hot reload |
+| `lumen-panel` | POC + задачи и столы | layer-shell панель в стиле Windows 10: «Пуск», рабочие столы, задачи (foreign-toplevel), часы/дата, мульти-выход, fractional scale, hot reload |
 | `lumen-session` | v0 | супервизор панели: лог, перезапуск с backoff, SIGTERM |
 | `lumen-launcher` | заглушка | Phase 3 |
 | `lumen-notifyd` | заглушка | Phase 4 |
@@ -121,7 +121,7 @@ cargo run -p lumen-ctl -- version           # версия
 |---|---|---|
 | 0 | **Bootstrap** — workspace, документация, конфиги, `lumen-ctl`, CI | готово |
 | 1 | **Panel** — layer-shell панель в стиле Windows 10, часы, hot reload, мульти-выход | готово (идёт soak) |
-| 2 | **Window ops** — задачи, рабочие столы, батарея, звук, сеть | в работе (задачи готовы) |
+| 2 | **Window ops** — задачи, рабочие столы, батарея, звук, сеть | в работе (задачи и столы готовы) |
 | 3 | **Launcher** — `.desktop`, fuzzy-поиск, иконки | запланировано |
 | 4 | **Notifyd + OSD** — уведомления, история, DND, OSD | запланировано |
 | 5 | **Tray** — SNI + DBusMenu | запланировано |

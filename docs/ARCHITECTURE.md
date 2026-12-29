@@ -45,7 +45,7 @@
 | `lumen-config` | lib | 1 | схема и загрузка `config.toml` (serde + toml, лимит 256 КиБ, ошибки без паник) | — |
 | `lumen-ctl` | bin | 0 | диагностика (`doctor`), `version`, позже `status/reload` | CLI |
 | `lumen-session` | bin | 1 (v0), 6 | запуск компонентов, restart с backoff, env, логи, D-Bus activation | Wayland env, D-Bus |
-| `lumen-panel` | bin | 1–2, 5 | панель в стиле Windows 10: «Пуск», часы/дата, задачи (foreign-toplevel), hot reload; позже рабочие столы, батарея, звук, сеть, трей | layer-shell на каждом выходе, inotify, `SIGUSR1`, `wlr-foreign-toplevel-management`, SNI, UPower, NM, PipeWire |
+| `lumen-panel` | bin | 1–2, 5 | панель в стиле Windows 10: «Пуск», часы/дата, задачи (foreign-toplevel), рабочие столы (ext-workspace), hot reload; позже батарея, звук, сеть, трей | layer-shell на каждом выходе, inotify, `SIGUSR1`, `wlr-foreign-toplevel-management`, `ext-workspace-v1`, SNI, UPower, NM, PipeWire |
 | `lumen-launcher` | bin | 3 | запуск `.desktop`, поиск, иконки | layer-shell overlay + keyboard-exclusive, XDG dirs |
 | `lumen-notifyd` | bin | 4 | уведомления, история, DND | `org.freedesktop.Notifications`, layer-shell overlay |
 | `lumen-osd` | bin | 4 | OSD громкость/яркость | layer-shell overlay + D-Bus/CLI триггеры |
@@ -75,7 +75,7 @@
 |---|---|---|
 | `wlr-layer-shell-unstable-v1` | панель, лаунчер, notifyd, osd | поддерживается, основа всего |
 | `wlr-foreign-toplevel-management-unstable-v1` | панель (задачи, фокус) | поддерживается, используется в `lumen-panel/src/tasks.rs` |
-| `ext-workspace-v1` | панель (рабочие столы) | присутствует в labwc 0.20.3 (`ext_workspace_manager_v1`), ещё не подключён |
+| `ext-workspace-v1` | панель (рабочие столы) | поддерживается, используется в `lumen-panel/src/workspaces.rs` (4 стола по умолчанию в `configs/labwc/rc.xml`) |
 | `zwlr-output-management-unstable-v1` | тесты масштабирования | поддерживается; используется только тестовым helper'ом вне репо |
 | `wlr-virtual-pointer-unstable-v1` | тесты кликов | поддерживается; используется только тестовым helper'ом вне репо |
 | `ext-session-lock-v1` | блокировка экрана | проверить; fallback — `swayidle` + `swaylock`/`waylock` |
@@ -179,6 +179,10 @@ Wayland-подключением (calloop + `calloop-wayland-source`) и про�
 источника задач и не смешивается с подключением `iced_layershell`. Наружу поток
 отдаёт снимки `Vec<TaskInfo>` через `smol::channel`, команды (активация/сворачивание)
 получает через calloop-channel; при недоступном протоколе панель работает без задач.
+По той же схеме устроен пейджер рабочих столов `lumen-panel/src/workspaces.rs`
+(`ext-workspace-v1`, свой поток и подключение): снимок `Vec<WorkspaceInfo>`,
+команда `Activate(id)` → `activate` + `commit`; при отсутствии протокола пейджер
+просто пуст.
 
 Почему:
 - один язык и один стек на все компоненты;
@@ -190,7 +194,9 @@ Wayland-подключением (calloop + `calloop-wayland-source`) и про�
 слева кнопка «Пуск» с фирменным знаком Lumen (стилизованная `L` с диагональным
 срезом-лучом, `assets/logo/lumen-mark.svg`, в панели рисуется через `iced` canvas
 в цвете `accent`);
-правее — кнопки задач: до 180 px, подпись до 22 символов с многоточием,
+правее — кнопки рабочих столов 28 px (номер 1–4 или короткое имя ≤ 3 символов;
+активный стол подсвечен и подчёркнут синей полосой), затем кнопки задач:
+до 180 px, подпись до 22 символов с многоточием,
 активная задача подсвечена и имеет синюю полосу по нижнему краю, свёрнутая —
 приглушённый текст; повторный клик по активной сворачивает окно;
 справа системный трей: время и дата в две строки (12 px), выровнены вправо.

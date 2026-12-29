@@ -8,8 +8,8 @@
 |---|---|
 | Phase 0 — Bootstrap | завершена |
 | Phase 1 — Panel POC | POC, multi-output и fractional scale проверены; идёт 30-мин soak |
-| Phase 2 — Window ops | в работе: список задач и активация готовы; остальное запланировано |
-| Workspace | 9 крейтов собираются, 29 тестов проходят |
+| Phase 2 — Window ops | в работе: задачи и рабочие столы готовы; остальное запланировано |
+| Workspace | 9 крейтов собираются, 32 теста проходят |
 | CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), статус — во вкладке Actions |
 | Публичный репозиторий | https://github.com/mars74da4p/lumen-de |
 
@@ -17,8 +17,8 @@
 
 - `cargo fmt --all -- --check` — без замечаний.
 - `cargo clippy --workspace --all-targets -- -D warnings` — без предупреждений.
-- `cargo test --workspace` — 29 тестов: `lumen-common` (3), `lumen-config` (6),
-  `lumen-panel` (14), `lumen-session` (6).
+- `cargo test --workspace` — 32 теста: `lumen-common` (3), `lumen-config` (6),
+  `lumen-panel` (17), `lumen-session` (6).
 - `cargo build --release --workspace` — собирается; release-бинарники:
   `lumen-panel` ≈ 4.1 МБ, `lumen-session` ≈ 436 КБ, `lumen-ctl` ≈ 298 КБ,
   заглушки ≈ 279 КБ.
@@ -39,6 +39,10 @@
   убирает кнопку; виртуальный указатель (`wlr-virtual-pointer`) кликом сворачивает
   активную задачу и разворачивает её обратно; клик по «Пуск» запускает
   `lumen-launcher` (заглушка) без зомби-процессов.
+- Рабочие столы `ext-workspace-v1` проверены в headless labwc с 4 столами
+  (`configs/labwc/rc.xml`): панель показывает кнопки 1–4, активный стол
+  подсвечен и подчёркнут, клик переключает стол (активность подтверждена
+  отдельным клиентом `ext-workspace-v1`).
 
 ## Замеры Phase 1 (release, вложенный/headless labwc)
 
@@ -61,7 +65,7 @@
 | `lumen-common` | XDG-пути (`LumenPaths`), включая `state_home`/`state_dir`/`session_log()`, константы, `banner()`, хелперы |
 | `lumen-config` | `Config`, `PanelConfig`, `PanelPosition`, `WidgetsConfig`, `ClockConfig`, `Rgb`; загрузка TOML с лимитом 256 КиБ, ошибки без паник |
 | `lumen-ctl` | `doctor`, `version`, `help`; вывод в стиле `[ok]` / `[--]` / `[!!]` |
-| `lumen-panel` | layer-shell панель в стиле Windows 10 (знак Lumen, часы/дата, задачи), панель на каждом выходе (`daemon` + `StartMode::AllScreens`), fractional scale, `--config`/`--check-config`, inotify hot reload + `SIGUSR1`, `lumen-launcher` по клику с reaper-потоком, задачи `wlr-foreign-toplevel-management` (клик — активация/сворачивание) |
+| `lumen-panel` | layer-shell панель в стиле Windows 10 (знак Lumen, часы/дата, задачи, рабочие столы), панель на каждом выходе (`daemon` + `StartMode::AllScreens`), fractional scale, `--config`/`--check-config`, inotify hot reload + `SIGUSR1`, `lumen-launcher` по клику с reaper-потоком, задачи `wlr-foreign-toplevel-management` (клик — активация/сворачивание), столы `ext-workspace-v1` (клик — переключение) |
 | `lumen-launcher` | заглушка, Phase 3 |
 | `lumen-notifyd` | заглушка, Phase 4 |
 | `lumen-osd` | заглушка, Phase 4 |
@@ -85,8 +89,7 @@
 
 1. Phase 1: дождаться окончания 30-минутного soak и зафиксировать стабильность RSS/CPU.
    Multi-output, fractional scale и клики уже проверены.
-2. Phase 2: `ext-workspace-v1` (рабочие столы; проверить поведение labwc 0.20.3),
-   UPower/NetworkManager/PipeWire через `zbus`, зоны `left`/`center`/`right`
+2. Phase 2: UPower/NetworkManager/PipeWire через `zbus`, зоны `left`/`center`/`right`
    из `[panel.widgets]`.
 3. Phase 2: замеры RSS/CPU после добавления виджетов; деградация без сервисов
    (нет UPower/NM/PipeWire) — виджет скрывается, ошибок в логе нет.
@@ -243,6 +246,24 @@
 - Запущен 30-минутный soak (2 выхода, scale 1.5, опрос RSS/CPU раз в минуту);
   старт: RSS 9.0 МБ, VmHWM 11.4 МБ. Итог фиксируется после завершения.
 - Обновлены `ROADMAP.md`, `docs/ARCHITECTURE.md`, `README.md`.
+
+### 2026-12-29 — рабочие столы (ext-workspace-v1)
+
+- Добавлен `crates/lumen-panel/src/workspaces.rs`: отдельный фоновый поток со своим
+  Wayland-подключением (calloop), `ext_workspace_manager_v1` (wayland-protocols 0.32,
+  фичи `client`, `staging` — добавлены в `Cargo.toml`); отслеживаются id/name/state/
+  capabilities/removed, снимок `Vec<WorkspaceInfo>` уходит в UI через `smol::channel`,
+  клик отправляет `Command::Activate(id)` → `handle.activate()` + `manager.commit()`.
+- В панели (слева, после «Пуск») — кнопки рабочих столов шириной 28 px: номер
+  (1–4) или короткое имя (≤ 3 символов), активный стол подсвечен и подчёркнут
+  синей полосой, urgent — акцентным цветом текста, hidden — приглушён.
+  При недоступном протоколе панель работает без пейджера.
+- В `configs/labwc/rc.xml` добавлены 4 рабочих стола (`<desktops number="4" />`).
+- Проверено в headless labwc: 4 кнопки 1–4, клик по кнопке 2 переключает стол
+  (подтверждено `ext-workspace-v1`-клиентом: state=active у «Рабочее пространство 2»,
+  подчёркивание сдвигается на x 84–111).
+- Тесты: 32 (3 + 6 + 17 + 6); `./scripts/check.sh` зелёный.
+- Обновлены `ROADMAP.md`, `docs/ARCHITECTURE.md`, `README.md`, `GUIDE.txt`.
 
 ## Как продолжать работу
 
