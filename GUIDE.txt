@@ -1,0 +1,424 @@
+LUMEN — ГАЙД: КАК РАБОТАТЬ, КОДИТЬ И ТЕСТИРОВАТЬ DE
+=====================================================
+
+Сразу честно: сейчас в репозитории Phase 0 — каркас, конфиги, lumen-ctl и
+заглушки компонентов. Реальный DE начнётся с Phase 1 (панель). Поэтому часть
+команд ниже — это то, как ты будешь разрабатывать и тестировать, когда код
+появится; кое-что работает уже сейчас.
+
+
+1. БЫСТРЫЙ СТАРТ
+----------------
+
+    cd ~/lumen-de
+    source "$HOME/.cargo/env"              # если cargo не найден
+    export PATH="$HOME/.local/bin:$PATH"   # чтобы работал gh
+
+Основные команды:
+
+    ./scripts/bootstrap.sh                  # сборка + тесты + doctor
+    ./scripts/check.sh                      # fmt + clippy + test (главная проверка)
+    cargo run -p lumen-ctl -- doctor        # диагностика окружения
+    cargo run -p lumen-ctl -- version       # версия
+    cargo build --workspace                 # debug-сборка всего
+    cargo build --release --workspace       # release-сборка
+    cargo test --workspace                  # все тесты
+    cargo fmt --all                         # автоформатирование
+
+Проверить, что всё живо:
+
+    ./scripts/check.sh
+    cargo run -p lumen-ctl -- doctor
+
+doctor сейчас показывает, что labwc 0.20.3 установлен, но текущая сессия —
+X11/XFCE. Это нормально: для разработки мы можем запускать labwc вложенно
+или отдельно.
+
+
+2. ЧТО ГДЕ ЛЕЖИТ
+----------------
+
+    ~/lumen-de/
+    ├── crates/
+    │   ├── lumen-common/      общие пути XDG, константы, хелперы
+    │   ├── lumen-ctl/         CLI: doctor / version / help
+    │   ├── lumen-panel/       панель (Phase 1)
+    │   ├── lumen-launcher/    лаунчер (Phase 3)
+    │   ├── lumen-notifyd/     уведомления (Phase 4)
+    │   ├── lumen-osd/         OSD (Phase 4)
+    │   ├── lumen-settings/    GUI настроек (Phase 6)
+    │   └── lumen-session/     супервизор сессии (Phase 1 v0 / Phase 6)
+    ├── configs/
+    │   ├── labwc/             rc.xml, menu.xml, autostart, environment
+    │   └── lumen/config.toml  пример конфига оболочки
+    ├── themes/Lumen/          тема labwc (Catppuccin Mocha)
+    ├── scripts/               bootstrap, check, doctor, install-session
+    ├── docs/                  ARCHITECTURE.md, STATUS.md
+    ├── README.md
+    ├── ROADMAP.md
+    ├── GUIDE.txt              этот файл
+    └── HANDOFF.local.md       локальный контекст для AI (не в git)
+
+Ключевые документы, которые читаем перед задачей:
+
+  - ROADMAP.md         — что делать сейчас;
+  - docs/STATUS.md     — что уже сделано и что дальше;
+  - docs/ARCHITECTURE.md — компоненты, протоколы, D-Bus, конфиги;
+  - HANDOFF.local.md   — локальные детали машины и правила.
+
+
+3. КАК КОДИТЬ: ЕЖЕДНЕВНЫЙ ЦИКЛ
+------------------------------
+
+Шаг 1. Выбери задачу из роадмапа.
+  Открой ROADMAP.md, найди первую незакрытую фазу (сейчас Phase 1) и возьми
+  ОДИН пункт. Не пытайся писать весь DE сразу.
+
+Шаг 2. Сделай ветку (по желанию, но удобно).
+
+    git switch -c feat/panel-poc
+
+  Для мелких правок можно коммитить прямо в main, но для крупных фаз лучше
+  ветка + PR.
+
+Шаг 3. Пиши код.
+  Пример: добавляешь виджет часов в lumen-panel.
+    1. Чистую логику (форматирование времени, расчёт следующей границы
+       минуты) выноси в отдельную функцию/модуль.
+    2. На неё сразу пишешь юнит-тест в #[cfg(test)] mod tests.
+    3. UI-часть подключаешь к этой функции.
+    4. Никаких unwrap() на внешних данных: конфиг, D-Bus, Wayland, .desktop
+       могут быть битыми.
+    5. Событийный рендер: часы обновляются раз в минуту, а не 60 раз в секунду.
+
+Шаг 4. Проверь локально.
+
+    cargo fmt --all
+    cargo check -p lumen-panel          # быстрая проверка компиляции
+    cargo build -p lumen-panel          # собрать конкретный крейт
+    ./scripts/check.sh                  # полный набор: fmt + clippy + test
+
+Шаг 5. Запусти и проверь в labwc.
+  Как запускать — в разделе 5 «Как тестировать».
+
+Шаг 6. Обнови файлы состояния.
+  После каждого изменения:
+    - чекбокс в ROADMAP.md, если закрыл пункт;
+    - запись в docs/STATUS.md — что сделано, что дальше;
+    - HANDOFF.local.md — если изменились состояние, коммиты, окружение
+      или планы;
+    - README.md / docs/ARCHITECTURE.md — если поменялась архитектура
+      или статусы компонентов.
+
+Шаг 7. Коммит и пуш.
+
+    git add -A
+    git commit -m "feat(panel): add clock widget"
+    git push -u origin feat/panel-poc     # или git push, если коммитишь в main
+    gh run list                           # проверить CI
+
+Коммиты — Conventional Commits без эмодзи:
+
+    feat(panel): add layer-shell surface
+    fix(notifyd): handle replaces_id
+    docs(roadmap): mark panel POC done
+    chore(ci): cache cargo
+
+
+4. КАК ДОБАВИТЬ ЗАВИСИМОСТЬ ИЛИ НОВЫЙ КРЕЙТ
+------------------------------------------
+
+Новая зависимость — только если без неё реально больно. Сначала проверь std
+и то, что уже есть.
+
+    # зависимость для конкретного крейта
+    cargo add -p lumen-panel iced
+
+    # общая зависимость для workspace — добавь вручную в Cargo.toml:
+    # [workspace.dependencies]
+    # serde = { version = "1", features = ["derive"] }
+    # а в крейте: serde.workspace = true
+
+После добавления:
+
+    cargo tree -p lumen-panel       # посмотреть, что притащилось
+    cargo build -p lumen-panel
+
+Новый компонент:
+
+    cargo new --bin crates/lumen-foo
+
+Затем приведи Cargo.toml к стилю остальных крейтов (version.workspace = true
+и т.д.), добавь описание в README.md, docs/ARCHITECTURE.md, ROADMAP.md.
+
+Правила кода:
+  - один крейт = один бинарник; общий код — в lumen-common
+    (позже lumen-config, lumen-ipc);
+  - пути только через LumenPaths, без /home/... в коде;
+  - не блокируй Wayland/event-loop тяжёлым I/O — используй потоки/spawn_blocking;
+  - не паникуй в демонах на пользовательских данных;
+  - логи — в stderr и/или ~/.local/state/lumen/;
+  - XDG-конфиги: ~/.config/lumen/config.toml, labwc — ~/.config/labwc/*;
+  - никаких сетевых запросов из оболочки без явной необходимости.
+
+
+5. КАК ТЕСТИРОВАТЬ СВОЙ DE
+-------------------------
+
+Тестирование — лестница от самых безопасных проверок к реальной сессии.
+
+УРОВЕНЬ 1. СТАТИЧЕСКИЕ ПРОВЕРКИ
+
+    cargo fmt --all -- --check
+    cargo clippy --workspace --all-targets -- -D warnings
+    cargo test --workspace
+
+Или одной командой:
+
+    ./scripts/check.sh
+
+Это должно быть зелёным ДО любого пуша.
+
+УРОВЕНЬ 2. ЮНИТ-ТЕСТЫ ЛОГИКИ
+
+Тестируй чистые функции: парсер .desktop, форматирование времени, расчёт зон
+панели, парсинг конфига, обработку D-Bus-структур.
+
+    cargo test -p lumen-common
+    cargo test -p lumen-panel
+
+УРОВЕНЬ 3. ЗАПУСК БИНАРНИКА БЕЗ GUI
+
+Сейчас заглушки можно проверить так:
+
+    cargo run -p lumen-panel      # печатает, что Phase 1 ещё не реализована
+    cargo run -p lumen-ctl -- doctor
+
+Когда появится реальный код, у демонов появятся полезные флаги вроде
+--version, --check-config, --print-config — тестируй их без labwc.
+
+УРОВЕНЬ 4. ВЛОЖЕННЫЙ LABWC (БЕЗОПАСНЫЙ СПОСОБ)
+
+Самый удобный способ проверить панель, не выходя из XFCE: запустить labwc
+окном внутри X11 (wlroots умеет X11-бэкенд, в labwc 0.20.3 он есть).
+
+Сначала поставь минимальный набор, если ещё нет:
+
+    sudo pacman -S --needed foot swaybg wayland-utils grim slurp wl-clipboard
+
+Собери debug-бинарники:
+
+    cd ~/lumen-de
+    cargo build --workspace
+
+Запусти вложенный labwc с нашим тестовым конфигом и нашими бинарниками в PATH:
+
+    PATH="$PWD/target/debug:$PATH" \
+    WLR_BACKENDS=x11 \
+    WLR_RENDERER=pixman \
+    labwc -C "$PWD/configs/labwc" -d
+
+Что это делает:
+  - -C "$PWD/configs/labwc" — labwc читает конфиги из репозитория, НЕ трогая
+    твой ~/.config/labwc;
+  - -d — подробные логи в терминал;
+  - PATH="$PWD/target/debug:$PATH" — autostart и хоткеи (lumen-launcher,
+    lumen-panel) находят только что собранные бинарники;
+  - WLR_BACKENDS=x11 — labwc открывается окном в XFCE, а не захватывает экран.
+
+Внутри вложенного labwc:
+  - открой терминал: Super+T (или Super+Return — стандартный бинд labwc,
+    если установлен foot);
+  - запусти компонент вручную:
+
+        lumen-panel
+
+    или просто перезапусти labwc — autostart подхватит lumen-panel /
+    lumen-session из PATH;
+  - lumen-ctl doctor внутри labwc должен показать WAYLAND_DISPLAY и
+    labwc-сессию.
+
+Полезные вещи:
+
+    labwc --reconfigure    # перечитать конфиг без перезапуска
+    labwc --exit           # выйти из вложенного labwc
+
+Если вложенный labwc перехватил ввод и XFCE не отвечает: переключись на
+другую TTY (Ctrl+Alt+F2), залогинься и прибей процесс:
+
+    pkill -f 'labwc.*configs/labwc'
+
+Если WLR_BACKENDS=x11 не завёлся в твоей сборке wlroots — используй TTY
+(ниже) или реальную сессию через display manager.
+
+Про тему: если labwc ругается, что тема Lumen не найдена, для POC это не
+критично. Для полного вида скопируй только тему:
+
+    mkdir -p ~/.local/share/themes/Lumen/labwc
+    cp themes/Lumen/labwc/themerc ~/.local/share/themes/Lumen/labwc/themerc
+
+УРОВЕНЬ 5. ОТДЕЛЬНАЯ TTY ИЛИ РЕАЛЬНАЯ СЕССИЯ
+
+Если хочется проверить без XFCE:
+  1. Переключись на TTY: Ctrl+Alt+F3 (XFCE остаётся на Ctrl+Alt+F1/F7).
+  2. Залогинься как marsel.
+  3. Запусти labwc с тестовым конфигом:
+
+        cd ~/lumen-de
+        export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PWD/target/debug:$PATH"
+        labwc -C "$PWD/configs/labwc" -d
+
+     Если ругается на D-Bus/сессию — попробуй:
+        dbus-run-session -- labwc -C "$PWD/configs/labwc" -d
+
+  Выход: labwc --exit или Ctrl+Alt+F1/F7 для возврата в XFCE.
+
+Реальная сессия через display manager: пока своего .desktop-файла сессии нет
+(он в Phase 6). Если выбрать в DM обычный labwc, он возьмёт твои текущие
+~/.config/labwc, а не конфиги репозитория. Чтобы поставить конфиги Lumen, есть:
+
+    ./scripts/install-session.sh
+
+Но он ПЕРЕЗАПИШЕТ существующие файлы в ~/.config/labwc (с бэкапом
+*.bak.<timestamp>). Без явной необходимости не запускай; для разработки
+хватает -C и вложенного labwc.
+
+
+6. ЧТО ПРОВЕРЯТЬ У КОМПОНЕНТОВ (ЧЕКЛИСТ)
+-----------------------------------------
+
+ПАНЕЛЬ (lumen-panel)
+  [ ] видна в labwc, занимает нижнюю/верхнюю зону, окна её не перекрывают;
+  [ ] часы тикают на границе минуты, CPU в простое ~0%;
+  [ ] кнопка меню запускает лаунчер;
+  [ ] изменение config.toml подхватывается без перезапуска (hot reload);
+  [ ] нет паники, если нет UPower/NetworkManager/PipeWire;
+  [ ] 30 минут работы — RSS не растёт.
+
+ЛАУНЧЕР (lumen-launcher)
+  [ ] открывается по Super / Super+Space;
+  [ ] ищет по .desktop из ~/.local/share/applications и /usr/share/applications;
+  [ ] Escape и клик вне закрывают;
+  [ ] приложения запускаются;
+  [ ] ввод с клавиатуры / IME работает.
+
+УВЕДОМЛЕНИЯ (lumen-notifyd)
+  [ ] notify-send "тест" "привет" показывает уведомление;
+  [ ] busctl --user list | grep -i lumen показывает сервис;
+  [ ] действия, replaces_id, таймаут, DND работают.
+
+СЕССИЯ (lumen-session)
+  [ ] запускает компоненты и пишет лог;
+  [ ] kill -9 панели → перезапуск с backoff;
+  [ ] корректно завершает детей по SIGTERM.
+
+РЕСУРСЫ
+
+    PID=$(pgrep -n lumen-panel)
+    ps -o pid,rss,vsz,pcpu,etime,comm -p "$PID"
+    awk '/VmRSS/ {printf "%.1f MiB\n", $2/1024}' "/proc/$PID/status"
+
+    # текущий CPU в динамике
+    top -b -n 2 -d 5 -p "$PID" | tail -5
+
+Цели из README: панель ≤ 40 МБ, лаунчер ≤ 30 МБ, notifyd ≤ 15 МБ,
+вся оболочка ≤ 100–150 МБ, idle CPU < 0.5%.
+
+
+7. ОТЛАДКА
+----------
+
+WAYLAND
+
+    WAYLAND_DEBUG=1 lumen-panel                 # все Wayland-сообщения
+    WAYLAND_DEBUG=1 cargo run -p lumen-panel
+    wayland-info | grep -iE 'layer|foreign|workspace|session-lock|text-input'
+
+wayland-info покажет, какие протоколы реально есть в labwc 0.20.3:
+layer-shell, foreign-toplevel, ext-workspace, session-lock и т.д.
+
+LABWC
+
+    labwc -d                                    # debug-логи при запуске
+    LABWC_DEBUG_KEY_STATE=1 labwc -d            # отладка хоткеев
+    labwc --reconfigure                         # перечитать конфиг
+    labwc --exit                                # выйти
+
+D-BUS
+
+    dbus-monitor --session
+    dbus-monitor --session "interface='org.freedesktop.Notifications'"
+    busctl --user list | grep -i lumen
+    busctl --user tree org.lumen.Notifications
+    notify-send "test" "hello"
+
+RUST
+
+    RUST_BACKTRACE=1 cargo run -p lumen-panel
+    cargo clippy --workspace --all-targets -- -D warnings
+    cargo doc --workspace --no-deps --open
+    strace -f -e trace=file ./target/debug/lumen-panel
+
+ТИПИЧНЫЕ ПРОБЛЕМЫ
+
+  Симптом: cargo: command not found
+    Решение: source "$HOME/.cargo/env"
+
+  Симптом: gh: command not found
+    Решение: export PATH="$HOME/.local/bin:$PATH"
+
+  Симптом: панель не появляется
+    Причина/решение: нет layer-shell (не labwc?), ошибка в anchor/exclusive
+    zone; смотри WAYLAND_DEBUG=1 и labwc -d.
+
+  Симптом: хоткей не запускает lumen-launcher
+    Причина/решение: бинарника нет в PATH labwc; добавь target/debug в PATH
+    перед запуском labwc или укажи абсолютный путь в rc.xml.
+
+  Симптом: labwc не находит тему Lumen
+    Решение: скопируй themerc в ~/.local/share/themes/Lumen/labwc/.
+
+  Симптом: labwc не стартует вложенно
+    Решение: попробуй без WLR_RENDERER, или TTY/display manager.
+
+  Симптом: сломал конфиг labwc
+    Решение: верни файл из *.bak.<timestamp>, сделанный install-session.sh.
+
+
+8. GIT, CI И ДОКУМЕНТАЦИЯ
+------------------------
+
+  - Ветка по умолчанию: main, remote origin → GitHub mars74da4p/lumen-de.
+  - CI (.github/workflows/ci.yml) запускается на push/PR: fmt, clippy, test,
+    release-сборка.
+  - Проверить:
+
+        gh run list -R mars74da4p/lumen-de --limit 5
+        gh run watch
+
+  - После каждого изменения обновляй:
+      ROADMAP.md            — чекбоксы;
+      docs/STATUS.md        — журнал и следующие шаги;
+      HANDOFF.local.md      — локальный контекст для следующего ИИ;
+      README.md / docs/ARCHITECTURE.md — если изменилась архитектура
+      или статус.
+
+  - Не делать force-push без необходимости; не коммитить секреты и *.local.md.
+
+
+9. ЧТО ДЕЛАТЬ ПРЯМО СЕЙЧАС
+--------------------------
+
+  1. Убедиться, что база зелёная:
+
+        cd ~/lumen-de
+        ./scripts/check.sh
+        cargo run -p lumen-ctl -- doctor
+
+  2. Поставить тестовые пакеты (если хочешь сразу запускать labwc):
+
+        sudo pacman -S --needed foot swaybg wayland-utils grim slurp wl-clipboard
+
+  3. Начать Phase 1: добавить зависимости в lumen-panel, сделать минимальный
+     layer-shell surface с часами и кнопкой меню, затем запустить вложенный
+     labwc командой выше и проверить.

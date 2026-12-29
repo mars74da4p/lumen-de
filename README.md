@@ -138,6 +138,7 @@ cargo run -p lumen-ctl -- version           # версия
 ## Документация
 
 - [`ROADMAP.md`](ROADMAP.md) — пошаговый план до v0.1
+- [`GUIDE.txt`](GUIDE.txt) — практический гайд: как кодить и тестировать Lumen
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — компоненты, протоколы, D-Bus, конфиги
 - [`docs/STATUS.md`](docs/STATUS.md) — текущий статус, журнал изменений и следующие шаги
 
