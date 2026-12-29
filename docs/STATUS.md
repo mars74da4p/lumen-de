@@ -7,7 +7,7 @@
 | Область | Статус |
 |---|---|
 | Phase 0 — Bootstrap | завершена |
-| Phase 1 — Panel POC | POC, multi-output и fractional scale проверены; идёт 30-мин soak |
+| Phase 1 — Panel POC | завершена: POC, multi-output, fractional scale, 30-мин soak пройден |
 | Phase 2 — Window ops | в работе: задачи, столы, батарея, звук, сеть и зоны виджетов готовы |
 | Workspace | 9 крейтов собираются, 38 тестов проходят |
 | CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), статус — во вкладке Actions |
@@ -59,11 +59,17 @@
 | Idle CPU панели (5 с) | 0.00% | ~0% |
 | Первый кадр (`first view after`) | 5.8–6.1 мс | < 300 мс |
 | RSS панели с задачами (idle, 2 выхода, scale 1.5) | ≈ 8.8 МБ | ≤ 40 МБ |
-| Размер release-бинарника `lumen-panel` | ≈ 4.1 МБ | — |
+| Размер release-бинарника `lumen-panel` | ≈ 5.2 МБ (с виджетами и `zbus`; было 4.1 МБ) | — |
 | Размер release-бинарника `lumen-session` | ≈ 436 КБ | — |
 
-30-минутный soak (2 выхода, scale 1.5, опрос RSS/CPU раз в минуту) запущен
-в headless labwc; итоги — в `HANDOFF.local.md` и в журнале ниже после завершения.
+30-минутный soak (2 выхода, scale 1.5, headless labwc, опрос раз в минуту):
+1803 с, панель жива; RSS старт 9.0 МБ, пик 9.3 МБ, после ~6 мин плато 5.6–6.5 МБ
+без роста до конца, VmHWM 11.4 МБ неизменен, CPU 35 тиков за 1803 с ≈ 0.02%.
+Подробности — в `HANDOFF.local.md` и журнале ниже.
+
+Замеры после добавления виджетов (release, headless 1 выход, реальные сервисы):
+RSS ≈ 9.6 МБ (VmHWM 12.8 МБ), idle ≈ 0% CPU; release `lumen-panel` ≈ 5.2 МБ
+(рост из-за `zbus`).
 
 ## Текущее состояние компонентов
 
@@ -72,7 +78,7 @@
 | `lumen-common` | XDG-пути (`LumenPaths`), включая `state_home`/`state_dir`/`session_log()`, константы, `banner()`, хелперы |
 | `lumen-config` | `Config`, `PanelConfig`, `PanelPosition`, `WidgetsConfig`, `ClockConfig`, `Rgb`; загрузка TOML с лимитом 256 КиБ, ошибки без паник |
 | `lumen-ctl` | `doctor`, `version`, `help`; вывод в стиле `[ok]` / `[--]` / `[!!]` |
-| `lumen-panel` | layer-shell панель в стиле Windows 10 (знак Lumen, часы/дата, задачи, рабочие столы), панель на каждом выходе (`daemon` + `StartMode::AllScreens`), fractional scale, `--config`/`--check-config`, inotify hot reload + `SIGUSR1`, `lumen-launcher` по клику с reaper-потоком, задачи `wlr-foreign-toplevel-management` (клик — активация/сворачивание), столы `ext-workspace-v1` (клик — переключение) |
+| `lumen-panel` | layer-shell панель в стиле Windows 10 (знак Lumen, часы/дата, задачи, рабочие столы, сеть/звук/батарея, зоны `[panel.widgets]`), панель на каждом выходе (`daemon` + `StartMode::AllScreens`), fractional scale, `--config`/`--check-config`, inotify hot reload + `SIGUSR1`, `lumen-launcher` по клику с reaper-потоком, задачи `wlr-foreign-toplevel-management` (клик — активация/сворачивание), столы `ext-workspace-v1` (клик — переключение), статус через UPower/NetworkManager/PipeWire (`zbus`, `wpctl`/`pactl`) |
 | `lumen-launcher` | заглушка, Phase 3 |
 | `lumen-notifyd` | заглушка, Phase 4 |
 | `lumen-osd` | заглушка, Phase 4 |
@@ -94,12 +100,10 @@
 
 ## Следующие шаги
 
-1. Phase 1: дождаться окончания 30-минутного soak и зафиксировать стабильность RSS/CPU.
-   Multi-output, fractional scale и клики уже проверены.
-2. Phase 2: замеры RSS/CPU после добавления виджетов; деградация без сервисов
-   (нет UPower/NM/PipeWire) — виджет скрывается, ошибок в логе нет.
-3. Phase 2 (опционально): MPRIS-индикатор; затем Phase 3 — лаунчер.
-4. `lumen-session`: добавить остальные компоненты (notifyd и т.д.) по мере их готовности,
+1. Phase 2 (опционально): MPRIS-индикатор; затем Phase 3 — лаунчер
+   (`lumen-launcher`: .desktop, fuzzy-поиск, иконки, запуск).
+2. Phase 4: `lumen-notifyd` (`org.freedesktop.Notifications`) и `lumen-osd`.
+3. `lumen-session`: добавить остальные компоненты (notifyd и т.д.) по мере их готовности,
    D-Bus activation и systemd units — в Phase 6.
 
 ## Принятые решения
@@ -303,10 +307,19 @@
 - Тесты: 38 (3 + 6 + 23 + 6); `./scripts/check.sh` зелёный.
 - Обновлены `ROADMAP.md`, `docs/ARCHITECTURE.md`, `README.md`, `GUIDE.txt`.
 
+### 2026-12-29 — итог 30-минутного soak (Phase 1)
+
+- Прогон: `/tmp/opencode/soak.sh 1800`, headless labwc, 2 выхода, fractional scale 1.5,
+  опрос RSS/CPU раз в минуту; длительность 1803 с, `panel_alive=yes`.
+- RSS: старт 9020 КБ, пик 9284 КБ (VmHWM 11428 КБ), к ~6-й минуте опустился до
+  5584 КБ, затем плато 5584–6492 КБ до конца; роста памяти нет.
+- CPU: 35 тиков (utime+stime) за 1803 с ≈ 0.02% одного ядра.
+- Итог: Phase 1 закрыта; soak-чекбоксы отмечены в `ROADMAP.md`/`GUIDE.txt`/`README.md`.
+
 ## Как продолжать работу
 
 1. Прочитать `README.md`, `ROADMAP.md`, `docs/ARCHITECTURE.md`, этот файл.
-2. Взять первую незакрытую задачу из `ROADMAP.md` (сейчас — завершить soak Phase 1
+2. Взять первую незакрытую задачу из `ROADMAP.md` (сейчас — MPRIS (опционально) или Phase 3, лаунчер
    и продолжить Phase 2: рабочие столы, батарея, звук, сеть, зоны виджетов).
 3. После изменений прогнать `./scripts/check.sh` и `cargo run -p lumen-ctl -- doctor`.
 4. Обновить чекбоксы в `ROADMAP.md` и запись в журнале этого файла.

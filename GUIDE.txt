@@ -318,7 +318,8 @@ X11/XFCE. Это нормально: для разработки мы можем
   [x] системные виджеты: сеть (NetworkManager), звук (PipeWire/wpctl), батарея
       (UPower), иконки canvas, без сервиса виджет скрыт;
   [x] зоны виджетов left/center/right из [panel.widgets], по умолчанию часы справа;
-  [ ] 30 минут работы — RSS не растёт (soak запущен, итог фиксируется).
+  [x] 30 минут работы — RSS не растёт (soak: 2 выхода, scale 1.5; RSS 5.6–6.5 МБ
+      после плато, HWM 11.4 МБ, CPU 0.02%).
 
 ЛАУНЧЕР (lumen-launcher)
   [ ] открывается по Super / Super+Space;
@@ -444,6 +445,5 @@ RUST
 
         sudo pacman -S --needed foot swaybg wayland-utils grim slurp wl-clipboard
 
-  3. Дождаться итога 30-минутного soak (Phase 1), затем продолжить Phase 2:
-     замер ресурсов с виджетами, проверка без сервисов (UPower/NM/PipeWire),
-     опционально MPRIS; дальше Phase 3 — лаунчер.
+  3. Phase 1 soak пройден, Phase 2 почти закрыта: осталось опционально MPRIS;
+     дальше Phase 3 — лаунчер (`lumen-launcher`: .desktop, fuzzy-поиск, иконки).
