@@ -7,6 +7,7 @@
 mod app;
 mod clock;
 mod logo;
+mod tasks;
 mod watch;
 
 use std::env;
@@ -61,7 +62,7 @@ fn run(started: Instant) -> Result<(), Box<dyn std::error::Error>> {
     let boot_config = config.clone();
     let boot_path = config_path.clone();
 
-    iced_layershell::application(
+    iced_layershell::daemon(
         move || Panel::new(boot_config.clone(), boot_path.clone(), started),
         APP_ID,
         Panel::update,
@@ -95,7 +96,8 @@ pub fn layer_settings(config: &Config) -> LayerShellSettings {
         size: Some((0, height)),
         margin: (margin, margin, margin, margin),
         keyboard_interactivity: KeyboardInteractivity::None,
-        start_mode: StartMode::Active,
+        // One panel surface per output, including outputs connected later.
+        start_mode: StartMode::AllScreens,
         ..LayerShellSettings::default()
     }
 }
@@ -176,6 +178,7 @@ mod tests {
         assert_eq!(settings.exclusive_zone, 40);
         assert_eq!(settings.margin, (0, 0, 0, 0));
         assert_eq!(settings.keyboard_interactivity, KeyboardInteractivity::None);
+        assert_eq!(settings.start_mode, StartMode::AllScreens);
     }
 
     #[test]

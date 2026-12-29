@@ -1,7 +1,8 @@
 //! Panel application state, update logic and view.
 
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::Command as ProcessCommand;
 use std::sync::Once;
 use std::time::Instant;
 
@@ -17,10 +18,11 @@ use lumen_config::{Config, PanelPosition, Rgb};
 
 use crate::clock;
 use crate::logo::{LumenMark, MARK_SIZE};
+use crate::tasks::{Command as TaskCommand, TaskInfo, TasksHandle};
 use crate::watch;
 
 /// Messages handled by the panel.
-#[to_layer_message]
+#[to_layer_message(multi)]
 #[derive(Debug, Clone)]
 pub enum Message {
     /// Minute boundary reached: refresh the clock text.
@@ -29,6 +31,14 @@ pub enum Message {
     ConfigChanged,
     /// The menu button was pressed.
     Launch,
+    /// A layer surface was created for an output.
+    WindowOpened(iced::window::Id),
+    /// A layer surface was closed (output removed).
+    WindowClosed(iced::window::Id),
+    /// The task list changed.
+    TasksUpdated(Vec<TaskInfo>),
+    /// A task button was clicked.
+    ActivateTask(u64),
 }
 
 /// Panel state.
@@ -39,6 +49,9 @@ pub struct Panel {
     clock_text: String,
     date_text: Option<String>,
     started: Instant,
+    windows: Vec<iced::window::Id>,
+    tasks_handle: TasksHandle,
+    tasks: Vec<TaskInfo>,
 }
 
 impl Panel {
@@ -55,6 +68,9 @@ impl Panel {
             clock_text,
             date_text,
             started,
+            windows: Vec::new(),
+            tasks_handle: TasksHandle::spawn(),
+            tasks: Vec::new(),
         }
     }
 
@@ -80,7 +96,7 @@ impl Panel {
             }
             Message::ConfigChanged => self.reload_config(),
             Message::Launch => {
-                match Command::new("lumen-launcher").spawn() {
+                match ProcessCommand::new("lumen-launcher").spawn() {
                     Ok(mut child) => {
                         // Reap the child so short-lived launchers do not stay
                         // around as zombies.
@@ -92,6 +108,24 @@ impl Panel {
                         eprintln!("[lumen-panel] failed to start lumen-launcher: {err}");
                     }
                 }
+                Task::none()
+            }
+            Message::WindowOpened(id) => {
+                if !self.windows.contains(&id) {
+                    self.windows.push(id);
+                }
+                Task::none()
+            }
+            Message::WindowClosed(id) => {
+                self.windows.retain(|known| *known != id);
+                Task::none()
+            }
+            Message::TasksUpdated(tasks) => {
+                self.tasks = tasks;
+                Task::none()
+            }
+            Message::ActivateTask(id) => {
+                self.tasks_handle.send(TaskCommand::Activate(id));
                 Task::none()
             }
             _ => Task::none(),
@@ -125,21 +159,31 @@ impl Panel {
         {
             let height = new_panel.height;
             let margin = new_panel.margin;
-            Task::batch([
-                Task::done(Message::AnchorSizeChange(
-                    anchor_for(new_panel.position),
-                    (0, height),
-                )),
-                Task::done(Message::MarginChange((margin, margin, margin, margin))),
-                Task::done(Message::ExclusiveZoneChange(height as i32)),
-            ])
+            let anchor = anchor_for(new_panel.position);
+            let mut tasks = Vec::with_capacity(self.windows.len() * 3);
+            for &id in &self.windows {
+                tasks.push(Task::done(Message::AnchorSizeChange {
+                    id,
+                    anchor,
+                    size: (0, height),
+                }));
+                tasks.push(Task::done(Message::MarginChange {
+                    id,
+                    margin: (margin, margin, margin, margin),
+                }));
+                tasks.push(Task::done(Message::ExclusiveZoneChange {
+                    id,
+                    zone_size: height as i32,
+                }));
+            }
+            Task::batch(tasks)
         } else {
             Task::none()
         }
     }
 
-    /// Renders the panel.
-    pub fn view(&self) -> Element<'_, Message> {
+    /// Renders the panel for `window`.
+    pub fn view(&self, _window: iced::window::Id) -> Element<'_, Message> {
         static FIRST_VIEW: Once = Once::new();
         FIRST_VIEW.call_once(|| {
             eprintln!(
@@ -209,13 +253,83 @@ impl Panel {
             .padding([2, 12])
             .align_y(Alignment::Center);
 
-        let content = widget::row![
-            start_button,
-            container(widget::space::horizontal()).width(Length::Fill),
-            tray,
-        ]
-        .align_y(Alignment::Center)
-        .height(Length::Fill);
+        // Task buttons: running windows from wlr-foreign-toplevel-management.
+        let mut bar = widget::row![start_button]
+            .align_y(Alignment::Center)
+            .height(Length::Fill);
+        for task in &self.tasks {
+            let active = task.active && !task.minimized;
+            let label = task_label(task);
+            let label_color = if task.minimized && !active {
+                Color {
+                    a: 0.65,
+                    ..foreground
+                }
+            } else {
+                foreground
+            };
+            let task_content = column![
+                container(text(label).size(12).color(label_color))
+                    .height(Length::Fill)
+                    .align_y(Alignment::Center),
+                container(widget::space::horizontal())
+                    .height(2)
+                    .width(Length::Fill)
+                    .style(move |_theme: &Theme| container::Style {
+                        background: active.then_some(Background::Color(accent)),
+                        ..container::Style::default()
+                    }),
+            ];
+            let task_id = task.id;
+            let task_button = button(task_content)
+                .width(Length::Fixed(TASK_BUTTON_WIDTH))
+                .height(Length::Fill)
+                .padding([0, 10])
+                .on_press(Message::ActivateTask(task_id))
+                .style(move |_theme: &Theme, status| {
+                    let alpha = match status {
+                        button::Status::Hovered => {
+                            if active {
+                                0.22
+                            } else {
+                                0.10
+                            }
+                        }
+                        button::Status::Pressed => {
+                            if active {
+                                0.26
+                            } else {
+                                0.18
+                            }
+                        }
+                        button::Status::Active | button::Status::Disabled => {
+                            if active {
+                                0.16
+                            } else {
+                                0.0
+                            }
+                        }
+                    };
+                    let background = (alpha > 0.0)
+                        .then_some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, alpha)));
+                    button::Style {
+                        background,
+                        text_color: foreground,
+                        border: Border {
+                            color: Color::TRANSPARENT,
+                            width: 0.0,
+                            radius: 0.0.into(),
+                        },
+                        shadow: Shadow::default(),
+                        snap: true,
+                    }
+                });
+            bar = bar.push(task_button);
+        }
+
+        let content = bar
+            .push(container(widget::space::horizontal()).width(Length::Fill))
+            .push(tray);
 
         container(content)
             .width(Length::Fill)
@@ -224,15 +338,71 @@ impl Panel {
             .into()
     }
 
-    /// Subscriptions: minute-aligned clock ticks and config file changes.
+    /// Subscriptions: minute-aligned clock ticks, config file changes,
+    /// layer-surface lifecycle (one panel surface per output) and the task list.
     pub fn subscription(&self) -> Subscription<Message> {
+        let tasks_key = TasksSubscription {
+            id: self.tasks_handle.id(),
+            events: self.tasks_handle.events().clone(),
+        };
         Subscription::batch([
             Subscription::run(clock_stream),
             Subscription::run_with(self.config_path.clone(), |path: &PathBuf| {
                 config_stream(path)
             }),
             Subscription::run(signal_stream),
+            Subscription::run_with(tasks_key, |key| tasks_stream(key.events.clone())),
+            iced::event::listen_with(window_event),
         ])
+    }
+}
+
+/// Width of a task button in the panel, in logical pixels.
+const TASK_BUTTON_WIDTH: f32 = 180.0;
+const TASK_LABEL_MAX_CHARS: usize = 22;
+
+/// Subscription key carrying the task-list receiver without hashing the channel.
+struct TasksSubscription {
+    id: u64,
+    events: smol::channel::Receiver<Vec<TaskInfo>>,
+}
+
+impl Hash for TasksSubscription {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+    }
+}
+
+fn tasks_stream(
+    events: smol::channel::Receiver<Vec<TaskInfo>>,
+) -> impl iced::futures::Stream<Item = Message> {
+    use iced::futures::stream::unfold;
+
+    unfold(events, |events| async {
+        let tasks = events.recv().await.ok()?;
+        Some((Message::TasksUpdated(tasks), events))
+    })
+}
+
+fn task_label(task: &TaskInfo) -> String {
+    let raw = if !task.title.is_empty() {
+        task.title.as_str()
+    } else if !task.app_id.is_empty() {
+        task.app_id.as_str()
+    } else {
+        "window"
+    };
+    let mut chars = raw.chars();
+    let prefix: String = chars.by_ref().take(TASK_LABEL_MAX_CHARS).collect();
+    if chars.next().is_some() {
+        let mut shortened: String = prefix
+            .chars()
+            .take(TASK_LABEL_MAX_CHARS.saturating_sub(1))
+            .collect();
+        shortened.push('…');
+        shortened
+    } else {
+        prefix
     }
 }
 
@@ -249,6 +419,20 @@ pub fn anchor_for(position: PanelPosition) -> Anchor {
 #[must_use]
 pub fn to_color(rgb: Rgb) -> Color {
     Color::from_rgb8(rgb.r, rgb.g, rgb.b)
+}
+
+fn window_event(
+    event: iced::Event,
+    _status: iced::event::Status,
+    window: iced::window::Id,
+) -> Option<Message> {
+    match event {
+        iced::Event::Window(iced::window::Event::Opened { .. }) => {
+            Some(Message::WindowOpened(window))
+        }
+        iced::Event::Window(iced::window::Event::Closed) => Some(Message::WindowClosed(window)),
+        _ => None,
+    }
 }
 
 fn clock_stream() -> impl iced::futures::Stream<Item = Message> {
@@ -316,5 +500,27 @@ mod tests {
         let now = Local::now();
         assert!(format_date(&now, "").is_none());
         assert!(format_date(&now, "%d.%m.%Y").is_some());
+    }
+
+    #[test]
+    fn task_label_falls_back_and_truncates() {
+        let idle = TaskInfo {
+            id: 1,
+            title: String::new(),
+            app_id: "qterminal".to_string(),
+            active: false,
+            minimized: false,
+            maximized: false,
+            fullscreen: false,
+        };
+        assert_eq!(task_label(&idle), "qterminal");
+
+        let long = TaskInfo {
+            title: "a very long window title that does not fit".to_string(),
+            ..idle
+        };
+        let label = task_label(&long);
+        assert_eq!(label.chars().count(), TASK_LABEL_MAX_CHARS);
+        assert!(label.ends_with('…'));
     }
 }
