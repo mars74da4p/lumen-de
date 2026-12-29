@@ -6,7 +6,7 @@ use std::sync::Once;
 use std::time::Instant;
 
 use chrono::{DateTime, Local};
-use iced::widget::{button, column, container, text};
+use iced::widget::{button, canvas, column, container, text};
 use iced::{
     Alignment, Background, Border, Color, Element, Length, Shadow, Subscription, Task, Theme,
     widget,
@@ -16,6 +16,7 @@ use iced_layershell::to_layer_message;
 use lumen_config::{Config, PanelPosition, Rgb};
 
 use crate::clock;
+use crate::logo::{LumenMark, MARK_SIZE};
 use crate::watch;
 
 /// Messages handled by the panel.
@@ -166,20 +167,12 @@ impl Panel {
             snap: true,
         };
 
-        let start_tile = |tile_color: Color| {
-            container(text(""))
-                .width(8)
-                .height(8)
-                .style(move |_theme: &Theme| container::Style {
-                    background: Some(Background::Color(tile_color)),
-                    ..container::Style::default()
-                })
-        };
-        let start_logo = column![
-            widget::row![start_tile(accent), start_tile(accent)].spacing(2),
-            widget::row![start_tile(accent), start_tile(accent)].spacing(2),
-        ]
-        .spacing(2);
+        let mark = canvas(LumenMark::new(accent))
+            .width(Length::Fixed(MARK_SIZE))
+            .height(Length::Fixed(MARK_SIZE));
+        let start_logo = container(mark)
+            .height(Length::Fill)
+            .align_y(Alignment::Center);
 
         let start_button = button(start_logo)
             .padding([0, 16])

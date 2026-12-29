@@ -8,7 +8,7 @@
 |---|---|
 | Phase 0 — Bootstrap | завершена |
 | Phase 1 — Panel POC | POC реализован; открыты multi-output/fractional scale и 30-мин soak |
-| Workspace | 9 крейтов собираются, 24 теста проходят |
+| Workspace | 9 крейтов собираются, 25 тестов проходят |
 | CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), статус — во вкладке Actions |
 | Публичный репозиторий | https://github.com/mars74da4p/lumen-de |
 
@@ -16,8 +16,8 @@
 
 - `cargo fmt --all -- --check` — без замечаний.
 - `cargo clippy --workspace --all-targets -- -D warnings` — без предупреждений.
-- `cargo test --workspace` — 24 теста: `lumen-common` (2), `lumen-config` (6),
-  `lumen-panel` (10), `lumen-session` (6).
+- `cargo test --workspace` — 25 тестов: `lumen-common` (2), `lumen-config` (6),
+  `lumen-panel` (11), `lumen-session` (6).
 - `cargo build --release --workspace` — собирается; release-бинарники:
   `lumen-panel` ≈ 4.2 МБ, `lumen-session` ≈ 446 КБ, `lumen-ctl` ≈ 298 КБ,
   заглушки ≈ 279 КБ.
@@ -49,7 +49,7 @@ multi-output ещё не проводились.
 | `lumen-common` | XDG-пути (`LumenPaths`), включая `state_home`/`state_dir`/`session_log()`, константы, `banner()`, хелперы |
 | `lumen-config` | `Config`, `PanelConfig`, `PanelPosition`, `WidgetsConfig`, `ClockConfig`, `Rgb`; загрузка TOML с лимитом 256 КиБ, ошибки без паник |
 | `lumen-ctl` | `doctor`, `version`, `help`; вывод в стиле `[ok]` / `[--]` / `[!!]` |
-| `lumen-panel` | Phase 1 POC: layer-shell панель в стиле Windows 10 (кнопка «Пуск» 2×2, часы и дата в трее), `--config`/`--check-config`, inotify hot reload + `SIGUSR1`, `lumen-launcher` по клику с reaper-потоком |
+| `lumen-panel` | Phase 1 POC: layer-shell панель в стиле Windows 10 (кнопка «Пуск» с фирменным знаком Lumen, часы и дата в трее), `--config`/`--check-config`, inotify hot reload + `SIGUSR1`, `lumen-launcher` по клику с reaper-потоком |
 | `lumen-launcher` | заглушка, Phase 3 |
 | `lumen-notifyd` | заглушка, Phase 4 |
 | `lumen-osd` | заглушка, Phase 4 |
@@ -94,7 +94,8 @@ multi-output ещё не проводились.
   GTK4 + Relm4 + `gtk4-layer-shell` остаётся запасным вариантом для лаунчера/настроек,
   если Iced упрётся в IME или трей.
 - **Внешний вид панели — Windows 10 taskbar:** плоская тёмная полоса `#202020`
-  высотой 40 px без скруглений и тени, кнопка «Пуск» с логотипом 2×2 (`#0078d7`) слева,
+  высотой 40 px без скруглений и тени, кнопка «Пуск» с фирменным знаком Lumen
+  (стилизованная `L` в цвете `accent`) слева,
   часы и дата в две строки (12 px) в трее справа. Настраивается через `[panel]`.
 - **Конфиги:** `~/.config/lumen/config.toml` для Lumen (serde + toml, неизвестные ключи
   игнорируются, лимит 256 КиБ, hot reload по inotify + `SIGUSR1`), `~/.config/labwc/*`
@@ -145,7 +146,7 @@ multi-output ещё не проводились.
   - layer-shell surface: anchor bottom/top + left/right, `size=(0,height)`,
     `exclusive_zone=height`, `KeyboardInteractivity::None`, `StartMode::Active`;
   - внешний вид в духе Windows 10: плоская тёмная полоса 40 px, кнопка «Пуск» с
-    логотипом 2×2 слева, часы и дата в две строки справа; hover/pressed подсветка;
+    фирменным знаком Lumen слева, часы и дата в две строки справа; hover/pressed подсветка;
   - часы: обновление на границе минуты (`smol::Timer`), fallback на `%H:%M`/`%d.%m.%Y`
     при пустом/невалидном формате;
   - hot reload конфига: inotify-watcher в отдельном потоке (debounce 150 мс, следит
@@ -173,10 +174,29 @@ multi-output ещё не проводились.
   - backoff на скрипте, падающем с кодом 3: 1, 2, 4, 8 с.
 - Открыто: multi-output/fractional scale, 30-минутный soak, проверка клика по кнопке
   «Пуск» живым кликом.
-- CI: в workflow добавлена установка системных зависимостей сборки
-  (`libwayland-dev`, `libxkbcommon-dev`) — без них `smithay-client-toolkit` не находит
-  `xkbcommon.pc` на `ubuntu-latest`. После исправления run `52548970926` — success
-  (fmt + clippy + test + release build).
+
+### 2026-12-29 — фирменный знак Lumen в кнопке «Пуск»
+
+- Добавлен собственный знак Lumen: стилизованная `L` с диагональным срезом
+  (луч света), один замкнутый контур, `viewBox="0 0 24 24"`.
+  Файлы: `assets/logo/lumen-mark.svg` (акцентный `#0078d7`),
+  `assets/logo/lumen-mark-white.svg`, `assets/logo/lumen-mark.png` (512×512),
+  описание геометрии — `assets/logo/README.md`.
+- В панели знак рисуется через `iced` canvas (`crates/lumen-panel/src/logo.rs`,
+  `LumenMark`, размер 24 px, цвет `[panel] accent`) вместо сетки 2×2.
+  Для canvas добавлена фича `canvas` в `crates/lumen-panel/Cargo.toml`.
+- Логотип выровнен по вертикальному центру кнопки и панели: в скриншоте 1920×1080
+  панель занимает y 1008–1047 (центр 1027.5), знак — y 1019–1036 (центр 1027.5),
+  отступы сверху и снизу по 11 px.
+- Тесты: 25 (2 + 6 + 11 + 6); `./scripts/check.sh` и release-сборка зелёные.
+- В `README.md` добавлен знак Lumen, обновлены `GUIDE.txt`, `ROADMAP.md`,
+  `docs/ARCHITECTURE.md`.
+
+### 2026-12-29 — CI после Phase 1
+
+- В `.github/workflows/ci.yml` добавлена установка `libwayland-dev` и `libxkbcommon-dev`:
+  без них `smithay-client-toolkit` не находит `xkbcommon.pc` на `ubuntu-latest`.
+- Run `52548970926` (`80d336d`) — success; run `52549730903` (`6d9b9d8`) — success.
 
 ## Как продолжать работу
 

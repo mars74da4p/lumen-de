@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/logo/lumen-mark.svg" alt="Lumen logo" width="72" height="72">
+
 ```text
 ██╗     ██╗   ██╗███╗   ███╗███████╗███╗   ██╗
 ██║     ██║   ██║████╗ ████║██╔════╝████╗  ██║
@@ -149,6 +151,7 @@ cargo run -p lumen-ctl -- version           # версия
 - [`GUIDE.txt`](GUIDE.txt) — практический гайд: как кодить и тестировать Lumen
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — компоненты, протоколы, D-Bus, конфиги
 - [`docs/STATUS.md`](docs/STATUS.md) — текущий статус, журнал изменений и следующие шаги
+- [`assets/logo`](assets/logo/README.md) — фирменный знак Lumen (SVG/PNG, геометрия)
 
 ## Стек
 

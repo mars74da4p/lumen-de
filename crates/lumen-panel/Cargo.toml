@@ -12,7 +12,7 @@ description = "Layer-shell panel for the Lumen desktop shell"
 lumen-common.workspace = true
 lumen-config.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-iced = { version = "0.14", default-features = false, features = ["tiny-skia", "crisp", "smol", "wayland"] }
+iced = { version = "0.14", default-features = false, features = ["tiny-skia", "crisp", "canvas", "smol", "wayland"] }
 iced_layershell = { version = "0.19.1", default-features = false }
 notify = "9"
 signal-hook = "0.3"

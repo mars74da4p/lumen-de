@@ -6,6 +6,7 @@
 
 mod app;
 mod clock;
+mod logo;
 mod watch;
 
 use std::env;
