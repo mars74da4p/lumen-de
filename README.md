@@ -19,7 +19,7 @@
 [![Wayland](https://img.shields.io/badge/Wayland-native-ffbc00?style=for-the-badge&logo=wayland&logoColor=black)](https://wayland.freedesktop.org/)
 [![labwc](https://img.shields.io/badge/compositor-labwc-1793d1?style=for-the-badge&logo=linux&logoColor=white)](https://labwc.github.io/)
 [![License](https://img.shields.io/badge/license-MIT-22c55e?style=for-the-badge)](LICENSE)
-[![Status](https://img.shields.io/badge/status-phase_2_in_progress-22c55e?style=for-the-badge)](ROADMAP.md)
+[![Status](https://img.shields.io/badge/status-phase_2_complete-22c55e?style=for-the-badge)](ROADMAP.md)
 
 </div>
 
@@ -35,9 +35,10 @@ wlroots, layer-shell, XWayland, темы и управление окнами. L
   стола с иконками приложений и контекстным меню по правому клику (свернуть,
   развернуть, восстановить, закрыть, закрепить на панели), закреплённые приложения
   (в покое только значок, при запуске разворачивается в общую кнопку без дубля),
-  сеть, звук, батарея (с зелёной молнией при зарядке), часы с датой и полоса
-  «Показать рабочий стол» у правого края; панель на каждом выходе; раскладка по
-  зонам `[panel.widgets]`; дальше — трей;
+  сеть, звук, батарея (с зелёной молнией при зарядке), индикатор MPRIS «сейчас
+  играет» (клик — пауза/продолжить), часы с датой и полоса «Показать рабочий
+  стол» у правого края; панель на каждом выходе; раскладка по зонам
+  `[panel.widgets]`; дальше — трей;
 - **обои** (`lumen-wallpaper`) — собственный слой `Layer::Background`: PNG/JPEG
   (fill/fit/stretch) или цвет, на каждом выходе, hot reload и click-through;
 - **рабочий стол** (`lumen-desktop`) — иконки `.desktop` из `~/Desktop`
@@ -67,7 +68,7 @@ wlroots, layer-shell, XWayland, темы и управление окнами. L
 | `lumen-ctl` | готово | `doctor`: проверяет окружение, бинарники и конфиги |
 | `configs/labwc/*` | готово | стартовые `rc.xml`, `menu.xml`, `autostart`, `environment` |
 | `themes/Lumen` | готово | тема labwc в палитре Catppuccin Mocha |
-| `lumen-panel` | POC + задачи, столы и закрепление | layer-shell панель в стиле Windows 10: «Пуск», рабочие столы, задачи активного стола (foreign-toplevel) с иконками приложений и контекстным меню, закреплённые приложения (`pinned.toml`, без дублей окон, hot reload), сеть/звук/батарея, часы/дата, мульти-выход, fractional scale, hot reload |
+| `lumen-panel` | Phase 2 завершена | layer-shell панель в стиле Windows 10: «Пуск», рабочие столы, задачи активного стола (foreign-toplevel) с иконками приложений и контекстным меню, закреплённые приложения (`pinned.toml`, без дублей окон, hot reload), сеть/звук/батарея, индикатор MPRIS «сейчас играет», часы/дата, мульти-выход, fractional scale, hot reload |
 | `lumen-wallpaper` | готово | обои на `Layer::Background` каждого выхода: PNG/JPEG или цвет, fill/fit/stretch, hot reload, `SIGUSR1`, click-through |
 | `lumen-desktop` | готово | иконки `.desktop` из каталога рабочего стола на прозрачном `Layer::Bottom`: голубой hover/выделение, двойной клик — запуск, drag по сетке с `desktop.toml`, drag на панель — закрепление, резинка выделения, собственные меню рабочего стола и иконок, hot reload, `SIGUSR1` |
 | `lumen-session` | v0 | супервизор панели, обоев и рабочего стола: лог, независимый перезапуск с backoff, SIGTERM/SIGINT |
@@ -144,7 +145,7 @@ cargo run -p lumen-ctl -- version           # версия
 |---|---|---|
 | 0 | **Bootstrap** — workspace, документация, конфиги, `lumen-ctl`, CI | готово |
 | 1 | **Panel** — layer-shell панель в стиле Windows 10, часы, hot reload, мульти-выход | готово (30-мин soak пройден) |
-| 2 | **Window ops** — задачи, рабочие столы, батарея, звук, сеть | в работе (задачи с иконками, фильтр по активному столу, контекстное меню, закреплённые приложения, столы, батарея, звук, сеть, зоны, обои и рабочий стол с перетаскиванием иконок готовы; остался опциональный MPRIS) |
+| 2 | **Window ops** — задачи, рабочие столы, батарея, звук, сеть, MPRIS | готово (задачи с иконками, фильтр по активному столу, контекстное меню, закреплённые приложения, столы, батарея, звук, сеть, MPRIS «сейчас играет», зоны, обои и рабочий стол с перетаскиванием иконок) |
 | 3 | **Launcher** — `.desktop`, fuzzy-поиск, иконки | запланировано |
 | 4 | **Notifyd + OSD** — уведомления, история, DND, OSD | запланировано |
 | 5 | **Tray** — SNI + DBusMenu | запланировано |

@@ -8,8 +8,8 @@
 |---|---|
 | Phase 0 — Bootstrap | завершена |
 | Phase 1 — Panel POC | завершена: POC, multi-output, fractional scale, 30-мин soak пройден |
-| Phase 2 — Window ops | в работе: задачи, закреплённые приложения, столы, батарея, звук, сеть, зоны виджетов, обои и рабочий стол готовы |
-| Workspace | 12 крейтов собираются, 81 тест проходит |
+| Phase 2 — Window ops | завершена: задачи, закреплённые приложения, столы, батарея, звук, сеть, MPRIS «сейчас играет», зоны виджетов, обои и рабочий стол готовы |
+| Workspace | 12 крейтов собираются, 88 тестов проходят |
 | CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), статус — во вкладке Actions |
 | Публичный репозиторий | https://github.com/mars74da4p/lumen-de |
 
@@ -17,12 +17,12 @@
 
 - `cargo fmt --all -- --check` — без замечаний.
 - `cargo clippy --workspace --all-targets -- -D warnings` — без предупреждений.
-- `cargo test --workspace` — 81 тест: `lumen-apps` (14), `lumen-common` (3),
-  `lumen-config` (7), `lumen-desktop` (14), `lumen-panel` (28), `lumen-session` (8),
+- `cargo test --workspace` — 88 тестов: `lumen-apps` (14), `lumen-common` (3),
+  `lumen-config` (7), `lumen-desktop` (15), `lumen-panel` (34), `lumen-session` (8),
   `lumen-wallpaper` (7).
 - `cargo build --release --workspace` — собирается; release-бинарники:
-  `lumen-panel` ≈ 7.0 МиБ, `lumen-wallpaper` ≈ 5.8 МиБ, `lumen-desktop` ≈ 4.0 МиБ
-  (с `tiny-skia`, `resvg`, `cosmic-text`), `lumen-session` ≈ 441 КБ, `lumen-ctl` ≈ 298 КБ,
+  `lumen-panel` ≈ 6.8 МиБ, `lumen-wallpaper` ≈ 5.8 МиБ, `lumen-desktop` ≈ 5.0 МиБ
+  (с `tiny-skia`, `resvg`, `cosmic-text`), `lumen-session` ≈ 441 КБ, `lumen-ctl` ≈ 291 КБ,
   заглушки ≈ 279 КБ.
 - `lumen-ctl doctor` печатает отчёт об окружении, бинарниках и конфигах
   (включая `lumen-wallpaper` и `lumen-desktop`, без `swaybg`).
@@ -80,15 +80,20 @@
 - Рабочий стол (`lumen-desktop`): прозрачный `Layer::Bottom` на `layershellev`
   с собственными `wl_shm`-буферами `Argb8888` (Iced/softbuffer даёт только
   XRGB8888 и закрывал обои чёрным), рендер `tiny-skia` + `resvg`/`usvg` + `cosmic-text`;
-  сетка иконок `.desktop` из `XDG_DESKTOP_DIR` (fallback `~/Desktop`), подписи
-  с обрезкой до 24 символов, кэш иконок и подписей по масштабу, input region
-  только под ячейками (правый клик по пустому месту открывает меню labwc).
-  Двойной клик (`< 400 мс`) запускает приложение через `lumen-apps::desktop`;
-  перетаскивание (порог 8 px) рисует ghost и при отпускании над панелью (6 px)
-  добавляет `PinnedApp` в `pinned.toml` без дублей; панель подхватывает
+  колоночная сетка иконок `.desktop` из `XDG_DESKTOP_DIR` (fallback `~/Desktop`),
+  иконки без постоянной рамки, голубой hover и выделение, подписи с обрезкой до
+  24 символов, кэш иконок и подписей по масштабу. Input region — вся поверхность
+  слоя: ЛКМ по пустому месту запускает резинку выделения (пересечённые иконки
+  выделяются уже при протягивании), Ctrl+клик добавляет/убирает иконку; ПКМ
+  открывает собственные меню рабочего стола и иконок в ARGB-буфере (светлый фон,
+  hover, разделители). Двойной клик (`< 400 мс`) запускает приложение через
+  `lumen-apps::desktop`; перетаскивание (порог 8 px) переносит одиночные иконки
+  и группы по сетке с сохранением позиций в `desktop.toml`, drop над панелью
+  (6 px) добавляет `PinnedApp` в `pinned.toml` без дублей; панель подхватывает
   закрепление через inotify (`PinnedChanged`) без перезапуска. Hot reload
   каталога и конфига + `SIGUSR1`; проверено в живой сессии labwc (9 иконок,
-  drag `btop++` на панель → `btop` появился в панели, открепление/hot reload).
+  drag `btop++` на панель → `btop` появился в панели, перемещение иконок,
+  резинка выделения, меню и открепление/hot reload).
 - Системные виджеты проверены в headless labwc с реальными сервисами: UPower
   (`DisplayDevice`: 97%, charging), NetworkManager (Wi-Fi, сила сигнала) и
   PipeWire (`wpctl`, 43%, обновления через `pactl subscribe`) — в трее справа
@@ -97,6 +102,16 @@
   `[panel.widgets]` работают: по умолчанию часы справа (Win10-вид), hot reload
   с `center = ["clock"]` переносит часы в центр, порядок виджетов берётся из
   конфига, неизвестные имена пропускаются.
+- MPRIS-индикатор «сейчас играет»: фоновый поток `lumen-mpris` на `zbus`
+  слушает `NameOwnerChanged` и `PropertiesChanged` (`org.mpris.MediaPlayer2.Player`),
+  читает `PlaybackStatus`, `Metadata`, `Identity`; активный плеер выбирается
+  по правилу `Playing` > `Paused`, затем по свежести изменения, затем по имени
+  шины. Виджет `mpris` (по умолчанию первый справа) показывает иконку ноты и
+  подпись `Artist — Title` (обрезка до 24 символов, фиксированная ширина 170 px),
+  на паузе приглушён, при `Stopped` или отсутствии плеера скрыт; клик отправляет
+  `PlayPause` активному плееру. Проверено в живой сессии labwc с фейковым
+  MPRIS-плеером: появление, смена статуса через `PropertiesChanged` и через клик,
+  пауза, сокрытие при `Stopped`, исчезновение при завершении плеера.
 
 ## Замеры Phase 1 (release, вложенный/headless labwc)
 
@@ -123,6 +138,11 @@ release в реальной labwc-сессии): RSS ≈ 12.7 МБ, release `lum
 (добавлены `svg`/`image-without-codecs` и `image` с PNG для иконок приложений);
 тесты — 42.
 
+Замеры после MPRIS-индикатора (2026-12-30, release в реальной labwc-сессии):
+RSS ≈ 11.0 МБ в простое (≈ 12.9 МБ при активном тестовом плеере), VmHWM ≈ 15.1 МБ,
+поток `lumen-mpris` спит в D-Bus-await, idle CPU ≈ 0% (1 тик за 10 с);
+release `lumen-panel` ≈ 6.8 МиБ; тесты — 88.
+
 ## Текущее состояние компонентов
 
 | Компонент | Состояние |
@@ -131,9 +151,9 @@ release в реальной labwc-сессии): RSS ≈ 12.7 МБ, release `lum
 | `lumen-config` | `Config`, `PanelConfig`, `PanelPosition`, `WidgetsConfig`, `ClockConfig`, `WallpaperConfig`/`WallpaperMode`, `Rgb`; загрузка TOML с лимитом 256 КиБ, ошибки без паник |
 | `lumen-apps` | общий код приложений: `.desktop` (`load_file`, `XDG_DESKTOP_DIR`, запуск), иконки тем, `PinnedStore` (`pinned.toml`) |
 | `lumen-ctl` | `doctor`, `version`, `help`; вывод в стиле `[ok]` / `[--]` / `[!!]` |
-| `lumen-panel` | layer-shell панель в стиле Windows 10 (знак Lumen, часы/дата, задачи с иконками приложений только активного рабочего стола, контекстное меню задачи «Свернуть/Развернуть/Восстановить/Закрыть» и закрепление приложений в `pinned.toml` с hot reload, рабочие столы, сеть/звук/батарея с зелёной молнией при зарядке, зоны `[panel.widgets]`), панель на каждом выходе (`daemon` + `StartMode::AllScreens`), fractional scale, `--config`/`--check-config`, inotify hot reload + `SIGUSR1`, `lumen-launcher` по клику с reaper-потоком, задачи `wlr-foreign-toplevel-management` (клик — активация/сворачивание), столы `ext-workspace-v1` (клик — переключение), статус через UPower/NetworkManager/PipeWire (`zbus`, `wpctl`/`pactl`) |
+| `lumen-panel` | layer-shell панель в стиле Windows 10 (знак Lumen, часы/дата, задачи с иконками приложений только активного рабочего стола, контекстное меню задачи «Свернуть/Развернуть/Восстановить/Закрыть» и закрепление приложений в `pinned.toml` с hot reload, рабочие столы, сеть/звук/батарея с зелёной молнией при зарядке, MPRIS-индикатор «сейчас играет» с `PlayPause` по клику, зоны `[panel.widgets]`), панель на каждом выходе (`daemon` + `StartMode::AllScreens`), fractional scale, `--config`/`--check-config`, inotify hot reload + `SIGUSR1`, `lumen-launcher` по клику с reaper-потоком, задачи `wlr-foreign-toplevel-management` (клик — активация/сворачивание), столы `ext-workspace-v1` (клик — переключение), статус через UPower/NetworkManager/PipeWire (`zbus`, `wpctl`/`pactl`), MPRIS через `zbus` |
 | `lumen-wallpaper` | обои на `Layer::Background` каждого выхода: PNG/JPEG (fill/fit/stretch) или цвет из `[wallpaper]`, hot reload + `SIGUSR1`, click-through, fallback на цвет при ошибке картинки |
-| `lumen-desktop` | иконки `.desktop` из `XDG_DESKTOP_DIR` на прозрачном `Layer::Bottom` (ARGB8888 через `layershellev`), двойной клик — запуск, drag на панель — закрепление в `pinned.toml`, ghost и подсветка панели, hot reload + `SIGUSR1` |
+| `lumen-desktop` | иконки `.desktop` из `XDG_DESKTOP_DIR` на прозрачном `Layer::Bottom` (ARGB8888 через `layershellev`), колоночная сетка, hover/выделение, двойной клик — запуск, drag иконок и групп с `desktop.toml`, drag на панель — закрепление в `pinned.toml`, резинка выделения с живым предпросмотром, собственные меню рабочего стола и иконок, hot reload + `SIGUSR1` |
 | `lumen-launcher` | заглушка, Phase 3 |
 | `lumen-notifyd` | заглушка, Phase 4 |
 | `lumen-osd` | заглушка, Phase 4 |
@@ -156,9 +176,8 @@ release в реальной labwc-сессии): RSS ≈ 12.7 МБ, release `lum
 
 ## Следующие шаги
 
-1. Phase 2 (опционально): MPRIS-индикатор; затем Phase 3 — лаунчер
-   (`lumen-launcher`: .desktop, fuzzy-поиск, иконки, запуск; резолверы из
-   `lumen-apps`).
+1. Phase 3 — лаунчер (`lumen-launcher`: .desktop-каталог, fuzzy-поиск, история,
+   иконки с ленивой загрузкой/кэшем, layer-shell панель, запуск через `lumen-apps`).
 2. Phase 4: `lumen-notifyd` (`org.freedesktop.Notifications`) и `lumen-osd`.
 3. `lumen-session`: добавить остальные компоненты (notifyd и т.д.) по мере их готовности,
    D-Bus activation и systemd units — в Phase 6.
@@ -648,11 +667,54 @@ release в реальной labwc-сессии): RSS ≈ 12.7 МБ, release `lum
 - Коммит `ea8a71f` (`fix(desktop): reset pointer cursor on surface enter`),
   CI run `52745181128` — success (2m16s).
 
+### 2026-12-30 — MPRIS-индикатор и живое выделение резинкой
+
+- **MPRIS-модуль (`crates/lumen-panel/src/mpris.rs`).** Отдельный фоновый поток
+  `lumen-mpris` на `smol::block_on` и `zbus::Connection::session()`: подписка на
+  `NameOwnerChanged` (`DBusProxy::receive_name_owner_changed`) и глобальный
+  `MessageStream::for_match_rule` на `PropertiesChanged`
+  (`org.mpris.MediaPlayer2.Player`, путь `/org/mpris/MediaPlayer2`), плюс канал
+  команд панели; три источника объединяются через `smol::future::race`.
+  Состояние игроков читается через `GetAll`/`Get` (`PlaybackStatus`, `Metadata`
+  с `xesam:title`/`xesam:artist`, `Identity`). Активный плеер выбирается по
+  правилу `Playing` > `Paused`, затем по свежести (`generation`), затем
+  детерминированно по `bus_name`; `Stopped` и пустые метаданные скрываются.
+  Клик по виджету отправляет `PlayPause` активному плееру через
+  `org.mpris.MediaPlayer2.Player`. Недоступный session bus или плеер только
+  отключают виджет, панель не падает. Новых зависимостей нет.
+- **Виджет `mpris`.** Добавлен в `WidgetsConfig::right` по умолчанию первым
+  (перед `network`), в `configs/lumen/config.toml` и тест дефолтов; иконка
+  ноты — `IconKind::Media` (canvas 16×16). Подпись `Artist — Title` (fallback
+  на `Identity`), обрезка по символам до 24 с многоточием, слот 170 px; при
+  воспроизведении иконка акцентного цвета, на паузе подпись и иконка
+  приглушены; при `Stopped`/отсутствии плеера виджет не занимает место.
+- **Живая проверка в labwc (release, 1920×1080).** Фейковый MPRIS-плеер на
+  python-dbus (`org.mpris.MediaPlayer2.lumen_test`): виджет появился с подписью
+  «Lumen Test — Тестовая песня» (`/tmp/opencode/mpris-playing.png`), клик по
+  виджету перевёл плеер в `Paused` и приглушил подпись
+  (`/tmp/opencode/mpris-paused.png`), повторный клик вернул `Playing`;
+  внешний `Pause` через D-Bus обновил панель по `PropertiesChanged`, `Stop`
+  скрыл виджет, перезапуск плеера в `Paused` показал приглушённый виджет,
+  завершение плеера убрало его. Поток `lumen-mpris` виден в `/proc/<pid>/task`.
+- **Рабочий стол.** `EmptyPress` хранит `base_selection`; при движении указателя
+  `update_selection_preview` объединяет базовое выделение (с учётом Ctrl) с
+  текущей рамкой и обновляет `selection_box` на каждом кадре, поэтому иконки
+  выделяются уже при протягивании резинки, а не только при отпускании
+  (тест `live_selection_preview_merges_base_and_current_band`, 15 тестов).
+  Проверено в живой сессии скриншотами.
+- **Ресурсы.** Release `lumen-panel` ≈ 6.8 МиБ; RSS панели с `lumen-mpris`
+  ≈ 11.0 МБ в простое (≈ 12.9 МБ с активным тестовым плеером), VmHWM ≈ 15.1 МБ,
+  idle CPU ≈ 0% (1 тик за 10 с), первый кадр 17.3 мс.
+- Тесты: 88 (14 + 3 + 7 + 15 + 34 + 8 + 7); `./scripts/check.sh` зелёный.
+- Коммиты: `e07e7b2` (`feat(panel): add MPRIS now-playing indicator`),
+  `c3d4322` (`feat(desktop): preview rubber-band selection while dragging`).
+- Обновлены `ROADMAP.md` (Phase 2 закрыта), `docs/ARCHITECTURE.md`, `README.md`,
+  `GUIDE.txt`.
+
 ## Как продолжать работу
 
 1. Прочитать `README.md`, `ROADMAP.md`, `docs/ARCHITECTURE.md`, этот файл.
-2. Взять первую незакрытую задачу из `ROADMAP.md` (сейчас — MPRIS (опционально)
-   или Phase 3, лаунчер).
+2. Взять первую незакрытую задачу из `ROADMAP.md` (сейчас — Phase 3, лаунчер).
 3. После изменений прогнать `./scripts/check.sh` и `cargo run -p lumen-ctl -- doctor`.
 4. Обновить чекбоксы в `ROADMAP.md` и запись в журнале этого файла.
 5. Закоммитить изменения в стиле Conventional Commits и запушить в `main`

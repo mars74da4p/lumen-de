@@ -54,7 +54,7 @@
 | `lumen-apps` | lib | 2 | общий код приложений: `.desktop` (парсинг, запуск, `XDG_DESKTOP_DIR`), иконки тем, `PinnedStore` (`pinned.toml`) | XDG dirs, тема иконок |
 | `lumen-ctl` | bin | 0 | диагностика (`doctor`), `version`, позже `status/reload` | CLI |
 | `lumen-session` | bin | 1–2, 6 | запуск компонентов (панель, обои, иконки рабочего стола), независимый restart с backoff, env, логи, позже D-Bus activation | Wayland env, D-Bus |
-| `lumen-panel` | bin | 1–2, 5 | панель в стиле Windows 10: «Пуск», часы/дата, задачи (foreign-toplevel), закреплённые приложения (hot reload `pinned.toml`), рабочие столы (ext-workspace), батарея/звук/сеть (UPower, NM, PipeWire), зоны виджетов, hot reload; позже трей | layer-shell на каждом выходе, inotify, `SIGUSR1`, `wlr-foreign-toplevel-management`, `ext-workspace-v1`, XDG `.desktop`, `pinned.toml`, SNI, UPower, NM, PipeWire |
+| `lumen-panel` | bin | 1–2, 5 | панель в стиле Windows 10: «Пуск», часы/дата, задачи (foreign-toplevel), закреплённые приложения (hot reload `pinned.toml`), рабочие столы (ext-workspace), батарея/звук/сеть (UPower, NM, PipeWire), MPRIS «сейчас играет», зоны виджетов, hot reload; позже трей | layer-shell на каждом выходе, inotify, `SIGUSR1`, `wlr-foreign-toplevel-management`, `ext-workspace-v1`, XDG `.desktop`, `pinned.toml`, SNI, UPower, NM, PipeWire, MPRIS |
 | `lumen-wallpaper` | bin | 2 | обои на `Layer::Background` каждого выхода: PNG/JPEG (fill/fit/stretch) или цвет, hot reload + `SIGUSR1`, click-through | layer-shell `Background`, Iced, inotify |
 | `lumen-desktop` | bin | 2 | иконки `.desktop` из каталога рабочего стола: колоночная сетка, голубой hover/выделение, двойной клик — запуск, drag по сетке с `desktop.toml`, drag на панель — закрепление в `pinned.toml`, резинка выделения, собственные меню рабочего стола и иконок, прозрачный ARGB8888-слой | layer-shell `Bottom`, `wl_shm` ARGB8888, `layershellev`, tiny-skia, resvg/usvg, cosmic-text, serde/toml |
 | `lumen-launcher` | bin | 3 | запуск `.desktop`, поиск, иконки | layer-shell overlay + keyboard-exclusive, XDG dirs |
@@ -124,7 +124,7 @@
 | UPower | `org.freedesktop.UPower` | батарея |
 | NetworkManager | `org.freedesktop.NetworkManager` | сеть |
 | PipeWire / WirePlumber | `org.freedesktop.DBus` + `wpctl`/`pactl` | звук |
-| MPRIS | `org.mpris.MediaPlayer2.*` | «сейчас играет» (опционально) |
+| MPRIS | `org.mpris.MediaPlayer2.*` | «сейчас играет»: метаданные, статус, `PlayPause` |
 | StatusNotifierWatcher / Item | `org.kde.StatusNotifier*` | трей |
 | DBusMenu | `com.canonical.dbusmenu` | меню трея |
 | logind | `org.freedesktop.login1` | сессия, питание, блокировка (позже) |
@@ -154,10 +154,13 @@
   дату), `tooltip_format` (зарезервировано). Невалидный `strftime`-шаблон заменяется
   безопасным значением по умолчанию, а не роняет панель.
 - `[panel.widgets]`: списки `left`/`center`/`right` с именами виджетов `launcher`,
-  `workspaces`, `tasks`, `network`, `volume`, `battery`, `clock`; порядок в списке
-  задаёт порядок на панели, неизвестные имена пропускаются. По умолчанию
-  Win10-раскладка: `left = ["launcher", "workspaces", "tasks"]`, `center = []`,
-  `right = ["network", "volume", "battery", "clock"]` (часы справа).
+  `workspaces`, `tasks`, `mpris`, `network`, `volume`, `battery`, `clock`; порядок
+  в списке задаёт порядок на панели, неизвестные имена пропускаются. Виджет `mpris`
+  показывает активного MPRIS-плеера (`Artist — Title`, обрезка до 24 символов),
+  на паузе приглушён, при `Stopped` или отсутствии плеера скрыт, клик отправляет
+  `PlayPause`. По умолчанию Win10-раскладка:
+  `left = ["launcher", "workspaces", "tasks"]`, `center = []`,
+  `right = ["mpris", "network", "volume", "battery", "clock"]` (часы справа).
 - Неизвестные ключи и секции игнорируются; размер файла ограничен 256 КиБ.
 - При старте ошибка конфига логируется в stderr, панель поднимается со значениями по
   умолчанию. При hot reload (inotify по каталогу/файлу, debounce 150 мс, а также
