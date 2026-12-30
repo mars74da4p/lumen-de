@@ -440,6 +440,8 @@ release в реальной labwc-сессии): RSS ≈ 12.7 МБ, release `lum
   задачу стола 1; новое окно на столе 2 показывается только там, возврат на
   стол 1 снова показывает только исходное окно.
 - Тесты: 45 (3 + 6 + 30 + 6); `./scripts/check.sh` зелёный.
+- Коммит `6779ebc` (`feat(panel): filter tasks by workspace and add context menu`),
+  CI run `52728110193` — success (2m38s).
 - Обновлены `ROADMAP.md`, `docs/ARCHITECTURE.md`, `README.md`, `GUIDE.txt`.
 
 ## Как продолжать работу
