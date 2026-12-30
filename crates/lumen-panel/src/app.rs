@@ -48,6 +48,8 @@ pub enum Message {
     WorkspacesUpdated(Vec<WorkspaceInfo>),
     /// A workspace button was clicked.
     ActivateWorkspace(u64),
+    /// The show-desktop strip at the right edge was clicked.
+    ToggleShowDesktop,
     /// A system status source reported a new snapshot.
     StatusUpdated(StatusUpdate),
 }
@@ -165,6 +167,10 @@ impl Panel {
             }
             Message::ActivateWorkspace(id) => {
                 self.workspaces_handle.send(WorkspaceCommand::Activate(id));
+                Task::none()
+            }
+            Message::ToggleShowDesktop => {
+                self.tasks_handle.send(TaskCommand::ToggleShowDesktop);
                 Task::none()
             }
             Message::StatusUpdated(update) => {
@@ -287,10 +293,11 @@ impl Panel {
             .align_x(Alignment::Center)
             .align_y(Alignment::Center);
         let right_slot = container(right)
-            .padding([0, 12])
+            .padding([0, 0])
             .height(Length::Fill)
             .align_y(Alignment::Center);
-        let content = widget::row![left, center_slot, right_slot]
+        let show_desktop = show_desktop_button(background, foreground);
+        let content = widget::row![left, center_slot, right_slot, show_desktop]
             .align_y(Alignment::Center)
             .height(Length::Fill);
 
@@ -443,6 +450,8 @@ impl Panel {
 const TASK_BUTTON_WIDTH: f32 = 200.0;
 const TASK_LABEL_MAX_CHARS: usize = 20;
 const TASK_ICON_SIZE: f32 = 16.0;
+/// Width of the show-desktop strip at the far right of the panel.
+const SHOW_DESKTOP_WIDTH: f32 = 24.0;
 const WORKSPACE_BUTTON_WIDTH: f32 = 28.0;
 const WORKSPACE_LABEL_MAX_CHARS: usize = 3;
 /// Fixed width of the battery percentage slot (fits `100%`), so the tray
@@ -597,6 +606,48 @@ fn bar_button_style(
             snap: true,
         }
     }
+}
+
+fn show_desktop_button(background: Color, foreground: Color) -> Element<'static, Message> {
+    // Slightly darker than the panel, like the Windows 10 "Show desktop"
+    // strip at the far right edge.
+    let strip = Color {
+        r: background.r * 0.88,
+        g: background.g * 0.88,
+        b: background.b * 0.88,
+        a: background.a,
+    };
+    button(widget::space::horizontal())
+        .width(Length::Fixed(SHOW_DESKTOP_WIDTH))
+        .height(Length::Fill)
+        .padding(0)
+        .on_press(Message::ToggleShowDesktop)
+        .style(move |_theme: &Theme, status| button::Style {
+            background: Some(Background::Color(match status {
+                button::Status::Hovered => Color {
+                    r: (strip.r + 0.05).min(1.0),
+                    g: (strip.g + 0.05).min(1.0),
+                    b: (strip.b + 0.05).min(1.0),
+                    a: strip.a,
+                },
+                button::Status::Pressed => Color {
+                    r: (strip.r + 0.09).min(1.0),
+                    g: (strip.g + 0.09).min(1.0),
+                    b: (strip.b + 0.09).min(1.0),
+                    a: strip.a,
+                },
+                button::Status::Active | button::Status::Disabled => strip,
+            })),
+            text_color: foreground,
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 0.0.into(),
+            },
+            shadow: Shadow::default(),
+            snap: true,
+        })
+        .into()
 }
 
 fn workspace_button(

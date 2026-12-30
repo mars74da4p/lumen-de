@@ -45,6 +45,9 @@ pub struct TaskInfo {
 pub enum Command {
     /// Activate a task, or minimize it if it is already active.
     Activate(u64),
+    /// Minimize all visible windows, or restore the windows hidden by the
+    /// previous show-desktop action.
+    ToggleShowDesktop,
 }
 
 /// Handle to the background task-list thread.
@@ -116,6 +119,8 @@ struct WaylandState {
     tasks: Vec<Task>,
     seat: Option<WlSeat>,
     next_id: u64,
+    /// Tasks hidden by the last show-desktop action, restored by the next one.
+    show_desktop_saved: Vec<u64>,
 }
 
 impl WaylandState {
@@ -138,6 +143,9 @@ impl WaylandState {
     fn handle_command(&mut self, command: Command) {
         match command {
             Command::Activate(id) => {
+                // Picking a window leaves show-desktop mode; the next click on
+                // the strip minimizes whatever is currently visible.
+                self.show_desktop_saved.clear();
                 let Some(task) = self.tasks.iter().find(|task| task.info.id == id) else {
                     return;
                 };
@@ -149,6 +157,26 @@ impl WaylandState {
                     }
                     if let Some(seat) = &self.seat {
                         task.handle.activate(seat);
+                    }
+                }
+                let _ = self.connection.flush();
+            }
+            Command::ToggleShowDesktop => {
+                if self.show_desktop_saved.is_empty() {
+                    let mut saved = Vec::new();
+                    for task in &self.tasks {
+                        if !task.info.minimized {
+                            task.handle.set_minimized();
+                            saved.push(task.info.id);
+                        }
+                    }
+                    self.show_desktop_saved = saved;
+                } else {
+                    let saved = std::mem::take(&mut self.show_desktop_saved);
+                    for task in &self.tasks {
+                        if saved.contains(&task.info.id) {
+                            task.handle.unset_minimized();
+                        }
                     }
                 }
                 let _ = self.connection.flush();
@@ -209,6 +237,7 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for WaylandState {
             }
             toplevel_manager::Event::Finished => {
                 state.tasks.clear();
+                state.show_desktop_saved.clear();
                 state.emit();
             }
             _ => {}
@@ -253,8 +282,16 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for WaylandState {
                 state.emit();
             }
             toplevel_handle::Event::Closed => {
-                let id = handle.id();
-                state.tasks.retain(|task| task.handle.id() != id);
+                let handle_id = handle.id();
+                let saved_id = state
+                    .tasks
+                    .iter()
+                    .find(|task| task.handle.id() == handle_id)
+                    .map(|task| task.info.id);
+                state.tasks.retain(|task| task.handle.id() != handle_id);
+                if let Some(saved_id) = saved_id {
+                    state.show_desktop_saved.retain(|id| *id != saved_id);
+                }
                 handle.destroy();
                 state.emit();
             }
@@ -303,6 +340,7 @@ fn run(
         tasks: Vec::new(),
         seat,
         next_id: 1,
+        show_desktop_saved: Vec::new(),
     };
 
     let mut event_loop: EventLoop<WaylandState> = EventLoop::try_new()?;
