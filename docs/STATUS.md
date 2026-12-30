@@ -645,6 +645,8 @@ release в реальной labwc-сессии): RSS ≈ 12.7 МБ, release `lum
   пересобран, `lumen-desktop` перезапущен супервизором (PID 57113), окно
   терминала пользователя восстановлено в максимизированном виде.
 - Тесты: 81; `./scripts/check.sh` зелёный.
+- Коммит `ea8a71f` (`fix(desktop): reset pointer cursor on surface enter`),
+  CI run `52745181128` — success (2m16s).
 
 ## Как продолжать работу
 
