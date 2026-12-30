@@ -234,7 +234,9 @@ Ctrl+клик добавляет/убирает иконку (если комп�
 `pinned.toml` через `notify` (`PinnedChanged`) и подхватывает закрепление без
 перезапуска. Hot reload рабочего стола: watcher конфига и каталога (позиции
 перечитываются из `desktop.toml`) + `SIGUSR1`; кэшируются иконки, подписи и
-тексты меню по масштабу (целочисленный `buffer_scale` 1×/2×/3×).
+тексты меню по масштабу (целочисленный `buffer_scale` 1×/2×/3×). На
+`MouseEnter` сервис запрашивает `RequestSetCursorShape("default")`, чтобы после
+края окна на рабочем столе не оставался курсор изменения размера.
 
 Панель запускается через `iced_layershell::daemon` + `StartMode::AllScreens`: на каждый
 выход создаётся своя layer-surface, `Message` размечен `#[to_layer_message(multi)]`,

@@ -625,7 +625,26 @@ release в реальной labwc-сессии): RSS ≈ 12.7 МБ, release `lum
   стол) на дефолтах; окно терминала пользователя восстановлено.
 - Тесты: 81 (14 + 3 + 7 + 14 + 28 + 8 + 7); `./scripts/check.sh` зелёный,
   release-сборка `lumen-desktop` зелёная (≈ 4.0 МиБ).
+- Коммит `c537926` (`feat(desktop): polish icon selection, dragging and context menus`),
+  CI run `52744254649` — success (2m16s).
 - Обновлены `ROADMAP.md`, `docs/ARCHITECTURE.md`, `README.md`, `GUIDE.txt`.
+
+### 2026-12-30 — сброс курсора при входе на рабочий стол
+
+- **Баг:** после наведения на край окна labwc ставил курсор изменения размера
+  (`↔`/`↕`), и при переходе указателя на пустой рабочий стол он оставался
+  стрелками растягивания: слой `lumen-desktop` не запрашивал форму курсора.
+- **Исправление:** в `event_handler` при `DispatchMessage::MouseEnter`
+  возвращается `ReturnData::RequestSetCursorShape(("default", pointer.clone()))`;
+  layershellev отправляет `wp_cursor_shape_device_v1.set_shape(default)` (или
+  fallback через `wl_cursor`) с enter-serial. Остальные события обрабатываются
+  как раньше.
+- **Живая проверка:** `grim -c` на краю окна терминала — курсор `↔`
+  (`/tmp/opencode/cursor-edge2.png`), после перевода указателя на рабочий стол —
+  обычная стрелка (`/tmp/opencode/cursor-desktop2.png`). Release-бинарник
+  пересобран, `lumen-desktop` перезапущен супервизором (PID 57113), окно
+  терминала пользователя восстановлено в максимизированном виде.
+- Тесты: 81; `./scripts/check.sh` зелёный.
 
 ## Как продолжать работу
 

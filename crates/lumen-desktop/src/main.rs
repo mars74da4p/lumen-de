@@ -1411,6 +1411,12 @@ fn event_handler(
             if redraw {
                 ev.request_refresh_all(RefreshRequest::NextFrame);
             }
+            // Reset the pointer shape when it enters the desktop surface: the
+            // compositor may still use a resize cursor left over from a window
+            // edge, and a layer surface has to request the default cursor itself.
+            if let DispatchMessage::MouseEnter { pointer, .. } = message {
+                return ReturnData::RequestSetCursorShape(("default".to_owned(), pointer.clone()));
+            }
             data
         }
         LayerShellEvent::UserEvent(message) => {
