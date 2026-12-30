@@ -21,6 +21,14 @@
    │ top/bottom │ │ keyboard    │ │ 1.5–2s    │ │ + overlay     │ │  toplevel    │
    └─────┬──────┘ └──────┬──────┘ └─────┬─────┘ └──────┬────────┘ └──────┬───────┘
          │               │              │              │                 │
+         │      ┌────────┴────────┐     │              │                 │
+         │      ▼                 ▼     │              │                 │
+         │ ┌──────────────┐ ┌───────────────┐          │                 │
+         │ │lumen-wallpaper│ │lumen-desktop │          │                 │
+         │ │Background    │ │Bottom, ARGB  │          │                 │
+         │ │обои (Iced)   │ │иконки + drag │          │                 │
+         │ └──────────────┘ └───────────────┘          │                 │
+         │               │              │              │                 │
          └───────────────┴──────────────┴──────────────┴─────────────────┘
                                          │ D-Bus (zbus)
          ┌───────────────────────────────┼─────────────────────────────────┐
@@ -42,10 +50,13 @@
 | Крейт / бинарник | Тип | Фаза | Ответственность | Внешние интерфейсы |
 |---|---|---|---|---|
 | `lumen-common` | lib | 0 | XDG-пути (`LumenPaths`), константы, общие типы конфигов/IPC (позже) | — |
-| `lumen-config` | lib | 1 | схема и загрузка `config.toml` (serde + toml, лимит 256 КиБ, ошибки без паник) | — |
+| `lumen-config` | lib | 1–2 | схема и загрузка `config.toml` (serde + toml, лимит 256 КиБ, ошибки без паник), включая `[wallpaper]` | — |
+| `lumen-apps` | lib | 2 | общий код приложений: `.desktop` (парсинг, запуск, `XDG_DESKTOP_DIR`), иконки тем, `PinnedStore` (`pinned.toml`) | XDG dirs, тема иконок |
 | `lumen-ctl` | bin | 0 | диагностика (`doctor`), `version`, позже `status/reload` | CLI |
-| `lumen-session` | bin | 1 (v0), 6 | запуск компонентов, restart с backoff, env, логи, D-Bus activation | Wayland env, D-Bus |
-| `lumen-panel` | bin | 1–2, 5 | панель в стиле Windows 10: «Пуск», часы/дата, задачи (foreign-toplevel), закреплённые приложения, рабочие столы (ext-workspace), батарея/звук/сеть (UPower, NM, PipeWire), зоны виджетов, hot reload; позже трей | layer-shell на каждом выходе, inotify, `SIGUSR1`, `wlr-foreign-toplevel-management`, `ext-workspace-v1`, XDG `.desktop`, `pinned.toml`, SNI, UPower, NM, PipeWire |
+| `lumen-session` | bin | 1–2, 6 | запуск компонентов (панель, обои, иконки рабочего стола), независимый restart с backoff, env, логи, позже D-Bus activation | Wayland env, D-Bus |
+| `lumen-panel` | bin | 1–2, 5 | панель в стиле Windows 10: «Пуск», часы/дата, задачи (foreign-toplevel), закреплённые приложения (hot reload `pinned.toml`), рабочие столы (ext-workspace), батарея/звук/сеть (UPower, NM, PipeWire), зоны виджетов, hot reload; позже трей | layer-shell на каждом выходе, inotify, `SIGUSR1`, `wlr-foreign-toplevel-management`, `ext-workspace-v1`, XDG `.desktop`, `pinned.toml`, SNI, UPower, NM, PipeWire |
+| `lumen-wallpaper` | bin | 2 | обои на `Layer::Background` каждого выхода: PNG/JPEG (fill/fit/stretch) или цвет, hot reload + `SIGUSR1`, click-through | layer-shell `Background`, Iced, inotify |
+| `lumen-desktop` | bin | 2 | иконки `.desktop` из каталога рабочего стола: сетка, двойной клик — запуск, перетаскивание на панель — закрепление в `pinned.toml`, ghost-иконка, прозрачный ARGB8888-слой, input region только под иконками | layer-shell `Bottom`, `wl_shm` ARGB8888, `layershellev`, tiny-skia, resvg/usvg, cosmic-text |
 | `lumen-launcher` | bin | 3 | запуск `.desktop`, поиск, иконки | layer-shell overlay + keyboard-exclusive, XDG dirs |
 | `lumen-notifyd` | bin | 4 | уведомления, история, DND | `org.freedesktop.Notifications`, layer-shell overlay |
 | `lumen-osd` | bin | 4 | OSD громкость/яркость | layer-shell overlay + D-Bus/CLI триггеры |
@@ -57,23 +68,27 @@
   с экспоненциальным backoff (1s → 2s → 4s → max 30s). Панель не должна ронять сессию.
 - **Логи:** `~/.local/state/lumen/session.log` (stdout/stderr компонентов дописываются
   туда же); позже возможен journald, если есть systemd.
-- **Супервизор v0 (Phase 1):** `lumen-session` запускает только `lumen-panel`
-  (бинарник ищется рядом с `lumen-session`, затем в `PATH`), пишет старт/выход/перезапуск
-  в лог, перезапускает упавшую панель с backoff 1 → 2 → 4 → 8 → 16 → 30 с (сброс после
-  30 с стабильной работы), по `SIGTERM`/`SIGINT` шлёт панели `SIGTERM`, ждёт 2 с и
-  добивает `SIGKILL`. Флаги: `--panel <PATH>`, `--log <PATH>`.
+- **Супервизор (Phase 1–2):** `lumen-session` запускает `lumen-panel`, а также
+  опциональные `lumen-wallpaper` и `lumen-desktop` (бинарник ищется рядом с
+  `lumen-session`, затем в `PATH`; отсутствующие опциональные компоненты
+  пропускаются с записью в лог). Каждый компонент имеет собственный счётчик
+  сбоев и backoff 1 → 2 → 4 → 8 → 16 → 30 с (сброс после 30 с стабильной
+  работы); падение одного не останавливает остальные. По `SIGTERM`/`SIGINT`
+  всем детям шлётся `SIGTERM`, через 2 с оставшиеся добиваются `SIGKILL`.
+  Флаги: `--panel <PATH>`, `--wallpaper <PATH>`, `--desktop <PATH>`, `--log <PATH>`.
 - **Никакого root:** всё работает от пользователя. Polkit-агент — отдельный компонент,
   не входит в ядро оболочки.
 - **Single instance:** панель/лаунчер/notifyd используют D-Bus name или lock-файл в
   `$XDG_RUNTIME_DIR/lumen/`, чтобы не запускаться дважды.
-- **Один бинарник = один крейт.** Общая логика — в `lumen-common`, `lumen-config`
-  и будущих `lumen-theme` / `lumen-ipc`.
+- **Один бинарник = один крейт.** Общая логика — в `lumen-common`, `lumen-config`,
+  `lumen-apps` и будущих `lumen-theme` / `lumen-ipc`.
 
 ## 4. Wayland-протоколы
 
 | Протокол | Кто использует | Статус в labwc |
 |---|---|---|
-| `wlr-layer-shell-unstable-v1` | панель, лаунчер, notifyd, osd | поддерживается, основа всего |
+| `wlr-layer-shell-unstable-v1` | панель, обои (`Background`), иконки рабочего стола (`Bottom`), лаунчер, notifyd, osd | поддерживается, основа всего |
+| `wl_shm` ARGB8888 | `lumen-desktop` (собственные буферы через `layershellev`) | поддерживается; softbuffer/iced даёт только XRGB8888, поэтому рабочий стол рисует сам |
 | `wlr-foreign-toplevel-management-unstable-v1` | панель (задачи, фокус) | поддерживается, используется в `lumen-panel/src/tasks.rs` |
 | `ext-workspace-v1` | панель (рабочие столы) | поддерживается, используется в `lumen-panel/src/workspaces.rs` (4 стола по умолчанию в `configs/labwc/rc.xml`) |
 | `zwlr-output-management-unstable-v1` | тесты масштабирования | поддерживается; используется только тестовым helper'ом вне репо |
@@ -124,7 +139,9 @@
 | D-Bus activation | `~/.local/share/dbus-1/services/org.lumen.*.service` | `lumen-session` |
 | Runtime (сокеты, lock) | `$XDG_RUNTIME_DIR/lumen/` | Lumen |
 | Логи | `~/.local/state/lumen/` | `lumen-session` |
-| Обои | `~/.config/lumen/wallpaper` (файл-путь или сам файл — уточнить) | Lumen |
+| Обои | секция `[wallpaper]` в `config.toml` (`image`, `color`, `mode`) | `lumen-wallpaper` |
+| Закреплённые приложения | `pinned.toml` рядом с активным `config.toml` | `lumen-panel`, `lumen-desktop` (`lumen-apps`) |
+| Каталог рабочего стола | `XDG_DESKTOP_DIR` из `user-dirs.dirs` (fallback `~/Desktop`) | `lumen-desktop` (`lumen-apps`) |
 | Иконки | системная тема иконок (XDG icon theme) | freedesktop |
 
 ### Формат `config.toml` (Phase 1)
@@ -149,6 +166,10 @@
   цикл перезагрузок.
 - Изменение `height`, `position` или `margin` применяется на лету через
   `AnchorSizeChange`/`MarginChange`/`ExclusiveZoneChange` (`iced_layershell`).
+- `[wallpaper]`: `image` — путь к PNG/JPEG (поддерживается `~` и относительный путь
+  от каталога конфига; пустая строка — только цвет), `color` (`#rrggbb`, по умолчанию
+  `#1e1e2e`), `mode` (`fill`/`fit`/`stretch`). При ошибке загрузки изображения
+  сервис рисует цвет и пишет ошибку в лог.
 
 ### Порядок старта сессии
 
@@ -158,13 +179,15 @@
    - экспортирует `XDG_CURRENT_DESKTOP=labwc`, `XDG_SESSION_DESKTOP=Lumen`,
      `XDG_SESSION_TYPE=wayland`;
    - запускает `lumen-session` (если установлен) или fallback-компоненты.
-4. `lumen-session` поднимает `lumen-panel` (позже — остальные компоненты).
-5. `lumen-panel` занимает exclusive zone, `lumen-notifyd` регистрирует D-Bus name.
+4. `lumen-session` поднимает `lumen-panel`, `lumen-wallpaper` и `lumen-desktop`.
+5. `lumen-wallpaper` занимает `Background`-слой, `lumen-desktop` — прозрачный
+   `Bottom`-слой с иконками, `lumen-panel` — exclusive zone; `lumen-notifyd`
+   (Phase 4) зарегистрирует D-Bus name.
 
 ### Порядок выключения
 
-`lumen-session` получает `SIGTERM`/`SIGINT` → шлёт `SIGTERM` панели → ждёт ≤ 2 с →
-`SIGKILL` → labwc завершает сессию.
+`lumen-session` получает `SIGTERM`/`SIGINT` → шлёт `SIGTERM` панели, обоям и
+иконкам рабочего стола → ждёт ≤ 2 с → `SIGKILL` → labwc завершает сессию.
 
 ## 7. UI-стек
 
@@ -172,6 +195,31 @@
 renderer), executor `smol`, фичи `iced`: `tiny-skia`, `crisp`, `smol`, `wayland`.
 Клиент Wayland (`wayland-client`, `smithay-client-toolkit`, `calloop`) приходит
 транзитивно через `iced_layershell`; clipboard worker отключён (`disable_clipboard()`).
+
+`lumen-wallpaper` использует тот же Iced/`iced_layershell` (`daemon` +
+`StartMode::AllScreens`), но слой `Layer::Background`, `events_transparent = true`,
+`exclusive_zone = -1` и `size = Some((0, 0))`; `image` тянет PNG/JPEG, масштаб
+задаётся `ContentFit` (`fill` → `Cover`, `fit` → `Contain`, `stretch` → `Fill`).
+Если изображение не открылось, остаётся сплошной цвет фона.
+
+`lumen-desktop` намеренно не использует `iced_layershell`: `iced_tiny_skia` →
+`softbuffer` создаёт буферы только в `wl_shm::Format::Xrgb8888` без альфы, из-за
+чего слой рабочего стола закрывал обои чёрным. Сервис работает напрямую через
+`layershellev 0.19.1` (`WindowState::new("lumen-desktop")`, `Layer::Bottom`,
+`with_size((0, 0))`, `exclusive_zone(-1)`, `KeyboardInteractivity::None`) и сам
+пишет пиксели в ARGB8888 `wl_shm`-буфер через `RequestBuffer`/`ReturnData::WlBuffer`.
+Рендер: `tiny-skia` (фон ячеек, ghost, скругления), `resvg`/`usvg` (SVG-иконки),
+`image` (PNG-иконки) и `cosmic-text` (подписи с обрезкой до 24 символов и тенью).
+Input region выставляется через `wl_compositor.create_region` только на
+прямоугольники ячеек иконок, поэтому клики и правый клик по пустому рабочему столу
+доходят до labwc (корневое меню). Двойной клик (`< 400 мс`) запускает приложение
+через `lumen-apps::desktop::launch`; перетаскивание (порог 8 px) рисует ghost и
+при отпускании над полосой панели (`panel.position`/`height`/`margin` + 6 px)
+записывает `PinnedApp` в `pinned.toml` через `PinnedStore` (дубликаты не
+добавляются). Панель следит за `pinned.toml` через `notify` (`PinnedChanged`) и
+подхватывает закрепление без перезапуска. Hot reload рабочего стола: watcher
+конфига и каталога + `SIGUSR1`; кэшируются иконки и подписи по масштабу
+(целочисленный `buffer_scale` 1×/2×/3×).
 
 Панель запускается через `iced_layershell::daemon` + `StartMode::AllScreens`: на каждый
 выход создаётся своя layer-surface, `Message` размечен `#[to_layer_message(multi)]`,
@@ -231,11 +279,14 @@ canvas-иконками (`MenuIcon` в `icons.rs`), действия уходя�
 на панель вне popup (`PanelPointerPressed`) и по клику вне панели (compositor
 присылает `popup_done`).
 
-Закреплённые приложения (`desktop.rs`, `pinned.rs`) используют отдельный
-слой: `.desktop`-записи читаются из `~/.local/share/applications`,
+Закреплённые приложения и общий код приложений вынесены в крейт `lumen-apps`
+(`desktop.rs`, `app_icons.rs`, `pinned.rs`), который используют панель и рабочий
+стол. `.desktop`-записи читаются из `~/.local/share/applications`,
 `$XDG_DATA_HOME/applications` и `$XDG_DATA_DIRS/applications` (`find_by_id` по
 имени файла, `find_by_app_id` по имени и `StartupWMClass`; `Hidden` и не
-`Application` пропускаются, `NoDisplay` остаётся запускаемым). `Exec=`
+`Application` пропускаются, `NoDisplay` остаётся запускаемым); отдельно есть
+`load_file` для конкретного файла и `user_desktop_dir()` (`XDG_DESKTOP_DIR` из
+`user-dirs.dirs`, fallback `~/Desktop`). `Exec=`
 разбирается с кавычками/экранированием и field codes (`%c`, `%k`, `%i`;
 файловые коды пустые), `Terminal=true` оборачивает команду в `$TERMINAL -e`
 (fallback `qterminal`), `Path=` задаёт рабочий каталог; запуск идёт с reaper-
@@ -250,9 +301,10 @@ canvas-иконками (`MenuIcon` в `icons.rs`), действия уходя�
 иконкой и подписью окна, а окна с тем же `app_id`/`desktop_id` не создают
 отдельных кнопок. Клик по группе активирует окно или сворачивает все окна
 группы (`Command::ActivateGroup`), в меню группы при нескольких окнах есть
-«Закрыть все окна» (`Message::CloseTasks`). Перетаскивание иконок с рабочего
-стола (второй способ закрепления) появится вместе с собственным сервисом
-обоев/рабочего стола и будет использовать тот же `PinnedStore`.
+«Закрыть все окна» (`Message::CloseTasks`). Второй способ закрепления —
+перетаскивание иконки с рабочего стола (`lumen-desktop`) на панель: сервис пишет
+тот же `PinnedStore`, а панель перечитывает `pinned.toml` по inotify без
+перезапуска.
 
 Почему:
 - один язык и один стек на все компоненты;
@@ -313,7 +365,8 @@ hover/pressed светлеют); клик
    супервизора и добавить unit-генерацию в Phase 6?
 4. **Тема:** генерировать `themerc` целиком из `config.toml` или использовать
    `themerc-override` поверх темы `Lumen`?
-5. **Обои:** оставить `swaybg` или писать свой слой в Phase 7?
+5. **Обои:** решено — собственный слой `lumen-wallpaper` на Iced layer-shell
+   (`Layer::Background`), `swaybg` больше не требуется.
 6. **Пакетирование:** `~/.local/bin` + `cargo install --path` vs PKGBUILD/AUR.
 
 ## 10. Ссылки

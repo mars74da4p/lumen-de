@@ -123,8 +123,20 @@
       контекстном меню, `pinned.toml` рядом с конфигом; в покое значок 48 px,
       при запуске разворачивается в общую кнопку 200 px без дублей (окна
       группируются, «Закрыть все окна»), запуск через `.desktop` (`desktop.rs`);
-      перетаскивание иконок с рабочего стола — после появления своего сервиса
-      обоев/рабочего стола
+      перетаскивание иконок с рабочего стола — `lumen-desktop` пишет `pinned.toml`,
+      панель подхватывает по inotify без перезапуска
+- [x] Общий крейт `lumen-apps`: `.desktop` (`load_file`, `XDG_DESKTOP_DIR`),
+      иконки приложений, `PinnedStore`; используют панель и рабочий стол
+- [x] Свой сервис обоев `lumen-wallpaper` на `Layer::Background` каждого выхода:
+      PNG/JPEG (fill/fit/stretch) или цвет, `[wallpaper]` в `config.toml`,
+      hot reload + `SIGUSR1`, click-through; `swaybg` больше не нужен
+- [x] Сервис рабочего стола `lumen-desktop`: иконки `.desktop` из каталога
+      рабочего стола на прозрачном `Layer::Bottom` (собственные ARGB8888-буферы
+      через `layershellev`, tiny-skia + resvg/usvg + cosmic-text), input region
+      только под ячейками, двойной клик — запуск, ghost-иконка, drag на панель —
+      закрепление, hot reload каталога/конфига + `SIGUSR1`
+- [x] `lumen-session`: независимая супервизия `lumen-panel`, `lumen-wallpaper`
+      и `lumen-desktop` с backoff, логированием и общим `SIGTERM`/`SIGINT`
 - [x] Батарея: UPower через `zbus` (если есть питание; `DisplayDevice`, опрос раз в 2 с),
       зелёная молния по центру при подключённом заряднике (`Charging`/`Full`),
       без питания (`Discharging`) молнии нет
@@ -133,7 +145,9 @@
 - [x] Виджет-контейнер: левая / центральная / правая зоны, настраиваемый порядок
 - [ ] Опционально: MPRIS-индикатор (сейчас играет)
 - [x] Замер ресурсов после добавления виджетов (RSS ≈ 9.6 МБ, простой ≈ 0% CPU);
-      после иконок приложений — RSS ≈ 12.7 МБ, release ≈ 6.6 МБ
+      после иконок приложений — RSS ≈ 12.7 МБ, release ≈ 6.6 МБ; после обоев и
+      рабочего стола — release `lumen-wallpaper` ≈ 5.8 МиБ, `lumen-desktop` ≈ 5.2 МиБ,
+      `lumen-panel` ≈ 7.0 МиБ, тесты — 74
 
 **Definition of Done:** на панели есть задачи, батарея, звук и сеть; все виджеты
 корректно исчезают, если сервис недоступен (никаких паник и вечных ошибок в логе).
@@ -148,7 +162,7 @@
 - [ ] Учёт `NoDisplay`, `Hidden`, `OnlyShowIn`/`NotShowIn`, локализации `Name[ru]`
 - [ ] Fuzzy-поиск (свой или `fuzzy-matcher`), debounce ввода
 - [ ] Иконки: тема иконок, PNG/SVG (`resvg`), кэш рендеров
-      (резолвер уже есть в `lumen-panel/src/app_icons.rs`, переиспользовать)
+      (резолвер уже есть в `lumen-apps/src/app_icons.rs`, переиспользовать)
 - [ ] Layer-shell overlay + keyboard-exclusive, закрытие по Escape/клику вне
 - [ ] Запуск через `gio launch` или spawn с разбором `Exec` field codes
 - [ ] История запусков (частота × свежесть), закреплённые приложения
@@ -199,7 +213,8 @@
 
 **Девиз:** «Пусть это выглядит как один десктоп, а не как набор скриптов».
 
-- [ ] `lumen-session`: запуск компонентов, перезапуск с backoff, логи, корректный shutdown
+- [x] `lumen-session`: запуск компонентов (панель, обои, рабочий стол), перезапуск с backoff, логи, корректный shutdown
+- [ ] `lumen-session`: D-Bus activation, systemd user units, остальные компоненты
 - [ ] Генерация D-Bus activation-файлов в `~/.local/share/dbus-1/services/`
 - [ ] Systemd user units (опционально) + fallback без systemd
 - [ ] `XDG_CURRENT_DESKTOP=labwc` / `XDG_SESSION_DESKTOP=Lumen` / порталы
@@ -238,7 +253,6 @@
 
 ## Backlog / идеи на потом
 
-- Свой фоновый слой (обои) на layer-shell вместо `swaybg` — только если реально нужно.
 - Виджеты: погода, MPRIS, заметки, буфер обмена, индикатор раскладки.
 - OSD для яркости через `brightnessctl` / `wlr-randr` / DDC.
 - `lumen-ctl doctor --json` для скриптов и CI.

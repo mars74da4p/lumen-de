@@ -8,8 +8,8 @@
 |---|---|
 | Phase 0 — Bootstrap | завершена |
 | Phase 1 — Panel POC | завершена: POC, multi-output, fractional scale, 30-мин soak пройден |
-| Phase 2 — Window ops | в работе: задачи, закреплённые приложения, столы, батарея, звук, сеть и зоны виджетов готовы |
-| Workspace | 9 крейтов собираются, 55 тестов проходят |
+| Phase 2 — Window ops | в работе: задачи, закреплённые приложения, столы, батарея, звук, сеть, зоны виджетов, обои и рабочий стол готовы |
+| Workspace | 12 крейтов собираются, 74 теста проходят |
 | CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), статус — во вкладке Actions |
 | Публичный репозиторий | https://github.com/mars74da4p/lumen-de |
 
@@ -17,14 +17,17 @@
 
 - `cargo fmt --all -- --check` — без замечаний.
 - `cargo clippy --workspace --all-targets -- -D warnings` — без предупреждений.
-- `cargo test --workspace` — 55 тестов: `lumen-common` (3), `lumen-config` (6),
-  `lumen-panel` (40), `lumen-session` (6).
+- `cargo test --workspace` — 74 теста: `lumen-apps` (14), `lumen-common` (3),
+  `lumen-config` (7), `lumen-desktop` (7), `lumen-panel` (28), `lumen-session` (8),
+  `lumen-wallpaper` (7).
 - `cargo build --release --workspace` — собирается; release-бинарники:
-  `lumen-panel` ≈ 6.6 МБ (с `zbus` и иконками SVG/PNG), `lumen-session` ≈ 436 КБ, `lumen-ctl` ≈ 298 КБ,
+  `lumen-panel` ≈ 7.0 МиБ, `lumen-wallpaper` ≈ 5.8 МиБ, `lumen-desktop` ≈ 5.2 МиБ
+  (с `tiny-skia`, `resvg`, `cosmic-text`), `lumen-session` ≈ 452 КБ, `lumen-ctl` ≈ 298 КБ,
   заглушки ≈ 279 КБ.
-- `lumen-ctl doctor` печатает отчёт об окружении, бинарниках и конфигах.
+- `lumen-ctl doctor` печатает отчёт об окружении, бинарниках и конфигах
+  (включая `lumen-wallpaper` и `lumen-desktop`, без `swaybg`).
 - Конфиги `configs/labwc/*.xml` и `configs/lumen/config.toml` проходят парсинг;
-  `lumen-panel --check-config --config configs/lumen/config.toml` — `config ok`.
+  `lumen-panel`, `lumen-wallpaper` и `lumen-desktop` с `--check-config` — `config ok`.
 - Скрипты `scripts/*.sh` и `configs/labwc/autostart` проходят `bash -n`.
 - Панель проверена во вложенном labwc (`WLR_BACKENDS=x11`, `WLR_RENDERER=pixman`,
   изолированный `XDG_RUNTIME_DIR`): Win10-вид, hot reload цвета, `SIGUSR1`,
@@ -68,6 +71,24 @@
   окна». Запуск идёт через `.desktop` (`desktop.rs`: `Exec=`, field codes,
   `Terminal=true`, `Path=`) с fallback на `app_id` как программу. Правый клик
   по значку без окон открывает меню «Запустить» / «Открепить от панели».
+- Обои (`lumen-wallpaper`): собственный слой `Layer::Background` на каждом выходе
+  (Iced + `iced_layershell`, `daemon` + `AllScreens`, `exclusive_zone = -1`,
+  `events_transparent = true`), PNG/JPEG в режимах `fill`/`fit`/`stretch` или
+  сплошной цвет из `[wallpaper]`; hot reload `config.toml` + `SIGUSR1`; при
+  ошибке загрузки картинки рисуется цвет и пишется лог; проверено в живой
+  сессии labwc (обои видны сквозь прозрачный `Bottom`-слой рабочего стола).
+- Рабочий стол (`lumen-desktop`): прозрачный `Layer::Bottom` на `layershellev`
+  с собственными `wl_shm`-буферами `Argb8888` (Iced/softbuffer даёт только
+  XRGB8888 и закрывал обои чёрным), рендер `tiny-skia` + `resvg`/`usvg` + `cosmic-text`;
+  сетка иконок `.desktop` из `XDG_DESKTOP_DIR` (fallback `~/Desktop`), подписи
+  с обрезкой до 24 символов, кэш иконок и подписей по масштабу, input region
+  только под ячейками (правый клик по пустому месту открывает меню labwc).
+  Двойной клик (`< 400 мс`) запускает приложение через `lumen-apps::desktop`;
+  перетаскивание (порог 8 px) рисует ghost и при отпускании над панелью (6 px)
+  добавляет `PinnedApp` в `pinned.toml` без дублей; панель подхватывает
+  закрепление через inotify (`PinnedChanged`) без перезапуска. Hot reload
+  каталога и конфига + `SIGUSR1`; проверено в живой сессии labwc (9 иконок,
+  drag `btop++` на панель → `btop` появился в панели, открепление/hot reload).
 - Системные виджеты проверены в headless labwc с реальными сервисами: UPower
   (`DisplayDevice`: 97%, charging), NetworkManager (Wi-Fi, сила сигнала) и
   PipeWire (`wpctl`, 43%, обновления через `pactl subscribe`) — в трее справа
@@ -107,14 +128,17 @@ release в реальной labwc-сессии): RSS ≈ 12.7 МБ, release `lum
 | Компонент | Состояние |
 |---|---|
 | `lumen-common` | XDG-пути (`LumenPaths`), включая `state_home`/`state_dir`/`session_log()`, константы, `banner()`, хелперы |
-| `lumen-config` | `Config`, `PanelConfig`, `PanelPosition`, `WidgetsConfig`, `ClockConfig`, `Rgb`; загрузка TOML с лимитом 256 КиБ, ошибки без паник |
+| `lumen-config` | `Config`, `PanelConfig`, `PanelPosition`, `WidgetsConfig`, `ClockConfig`, `WallpaperConfig`/`WallpaperMode`, `Rgb`; загрузка TOML с лимитом 256 КиБ, ошибки без паник |
+| `lumen-apps` | общий код приложений: `.desktop` (`load_file`, `XDG_DESKTOP_DIR`, запуск), иконки тем, `PinnedStore` (`pinned.toml`) |
 | `lumen-ctl` | `doctor`, `version`, `help`; вывод в стиле `[ok]` / `[--]` / `[!!]` |
-| `lumen-panel` | layer-shell панель в стиле Windows 10 (знак Lumen, часы/дата, задачи с иконками приложений только активного рабочего стола, контекстное меню задачи «Свернуть/Развернуть/Восстановить/Закрыть» и закрепление приложений в `pinned.toml`, рабочие столы, сеть/звук/батарея с зелёной молнией при зарядке, зоны `[panel.widgets]`), панель на каждом выходе (`daemon` + `StartMode::AllScreens`), fractional scale, `--config`/`--check-config`, inotify hot reload + `SIGUSR1`, `lumen-launcher` по клику с reaper-потоком, задачи `wlr-foreign-toplevel-management` (клик — активация/сворачивание), столы `ext-workspace-v1` (клик — переключение), статус через UPower/NetworkManager/PipeWire (`zbus`, `wpctl`/`pactl`) |
+| `lumen-panel` | layer-shell панель в стиле Windows 10 (знак Lumen, часы/дата, задачи с иконками приложений только активного рабочего стола, контекстное меню задачи «Свернуть/Развернуть/Восстановить/Закрыть» и закрепление приложений в `pinned.toml` с hot reload, рабочие столы, сеть/звук/батарея с зелёной молнией при зарядке, зоны `[panel.widgets]`), панель на каждом выходе (`daemon` + `StartMode::AllScreens`), fractional scale, `--config`/`--check-config`, inotify hot reload + `SIGUSR1`, `lumen-launcher` по клику с reaper-потоком, задачи `wlr-foreign-toplevel-management` (клик — активация/сворачивание), столы `ext-workspace-v1` (клик — переключение), статус через UPower/NetworkManager/PipeWire (`zbus`, `wpctl`/`pactl`) |
+| `lumen-wallpaper` | обои на `Layer::Background` каждого выхода: PNG/JPEG (fill/fit/stretch) или цвет из `[wallpaper]`, hot reload + `SIGUSR1`, click-through, fallback на цвет при ошибке картинки |
+| `lumen-desktop` | иконки `.desktop` из `XDG_DESKTOP_DIR` на прозрачном `Layer::Bottom` (ARGB8888 через `layershellev`), двойной клик — запуск, drag на панель — закрепление в `pinned.toml`, ghost и подсветка панели, hot reload + `SIGUSR1` |
 | `lumen-launcher` | заглушка, Phase 3 |
 | `lumen-notifyd` | заглушка, Phase 4 |
 | `lumen-osd` | заглушка, Phase 4 |
 | `lumen-settings` | заглушка, Phase 6 |
-| `lumen-session` | v0: запуск панели, лог в `~/.local/state/lumen/session.log`, backoff 1→30 с, `SIGTERM`/`SIGINT`, `--panel`/`--log` |
+| `lumen-session` | запуск `lumen-panel`, `lumen-wallpaper` и `lumen-desktop` (опциональные отсутствующие пропускаются), лог в `~/.local/state/lumen/session.log`, независимый backoff 1→30 с на компонент, общий `SIGTERM`/`SIGINT`, `--panel`/`--wallpaper`/`--desktop`/`--log` |
 
 ## Проверка на машине разработки
 
@@ -133,8 +157,8 @@ release в реальной labwc-сессии): RSS ≈ 12.7 МБ, release `lum
 ## Следующие шаги
 
 1. Phase 2 (опционально): MPRIS-индикатор; затем Phase 3 — лаунчер
-   (`lumen-launcher`: .desktop, fuzzy-поиск, иконки, запуск; резолвер иконок
-   можно переиспользовать из `lumen-panel/src/app_icons.rs`).
+   (`lumen-launcher`: .desktop, fuzzy-поиск, иконки, запуск; резолверы из
+   `lumen-apps`).
 2. Phase 4: `lumen-notifyd` (`org.freedesktop.Notifications`) и `lumen-osd`.
 3. `lumen-session`: добавить остальные компоненты (notifyd и т.д.) по мере их готовности,
    D-Bus activation и systemd units — в Phase 6.
@@ -143,8 +167,11 @@ release в реальной labwc-сессии): RSS ≈ 12.7 МБ, release `lum
 
 - **labwc остаётся композитором.** Свой композитор не пишем; при нехватке IPC —
   сначала штатные протоколы/действия, потом обсуждение апстрима.
-- **Один крейт = один бинарник.** Общий код — в `lumen-common` и `lumen-config`;
-  позже `lumen-theme` / `lumen-ipc`.
+- **Один крейт = один бинарник.** Общий код — в `lumen-common`, `lumen-config`,
+  `lumen-apps`; позже `lumen-theme` / `lumen-ipc`.
+- **Обои и рабочий стол — собственные layer-shell сервисы.** `lumen-wallpaper`
+  на Iced (`Layer::Background`), `lumen-desktop` на `layershellev` с собственными
+  ARGB8888-буферами (Iced/softbuffer даёт только XRGB8888). `swaybg` не нужен.
 - **UI-стек зафиксирован:** Iced 0.14 + `iced_layershell` 0.19.1 + `tiny-skia`
   (фичи `tiny-skia`, `crisp`, `smol`, `wayland`; `smol` executor; clipboard отключён).
   GTK4 + Relm4 + `gtk4-layer-shell` остаётся запасным вариантом для лаунчера/настроек,
@@ -499,6 +526,61 @@ release в реальной labwc-сессии): RSS ≈ 12.7 МБ, release `lum
   CI run `52731849644` — success (2m0s). Release-панель пересобрана и
   перезапущена в живой сессии (`/tmp/opencode/lumen-live/panel.pid`, PID 21198
   на момент проверки).
+- Обновлены `ROADMAP.md`, `docs/ARCHITECTURE.md`, `README.md`, `GUIDE.txt`.
+
+### 2026-12-30 — обои, рабочий стол, drag-to-pin и супервизор сессии
+
+- **Обои (`lumen-wallpaper`).** Новый крейт: Iced + `iced_layershell` (`daemon`,
+  `StartMode::AllScreens`), `Layer::Background`, full-anchor, `size = Some((0, 0))`,
+  `exclusive_zone = -1`, `keyboard_interactivity = None`, `events_transparent = true`.
+  Конфиг `[wallpaper]` в `lumen-config`: `WallpaperConfig { image, color, mode }`,
+  `WallpaperMode` (`fill`/`fit`/`stretch`); `image` поддерживает `~` и
+  относительный путь от каталога конфига; PNG/JPEG через `image`; при ошибке
+  загрузки остаётся цвет и пишется ошибка в лог. Hot reload конфига (inotify,
+  `watch.rs`) + `SIGUSR1`. Тесты: 7.
+- **Общий крейт `lumen-apps`.** `desktop.rs`, `app_icons.rs`, `pinned.rs`
+  перенесены из `lumen-panel` и используются панелью и рабочим столом; добавлены
+  `desktop::load_file(path)` и `desktop::user_desktop_dir()` (`XDG_DESKTOP_DIR` из
+  `user-dirs.dirs`, fallback `~/Desktop`), `app_icons::resolve_entry`. Тесты: 14.
+- **Рабочий стол (`lumen-desktop`).** Новый крейт на `layershellev 0.19.1`:
+  `Layer::Bottom`, full-anchor, `size = Some((0, 0))`, `exclusive_zone = -1`,
+  `KeyboardInteractivity::None`, собственные `wl_shm::Format::Argb8888`-буферы
+  (`RequestBuffer` → `shm.create_pool`/`create_buffer`, запись пикселей
+  `write_all_at` BGRA). Рендер: `tiny-skia` (ячейки 88×92, hover, ghost,
+  синяя полоса попадания в панель), `resvg`/`usvg` для SVG-иконок, `image` для
+  PNG, `cosmic-text` для подписей (12 px, тень, обрезка до 24 символов) и
+  инициалов; кэш иконок и подписей по масштабу 1×/2×/3×. Input region через
+  `wl_compositor.create_region` только на ячейки, поэтому клики и правый клик
+  по пустому месту доходят до labwc. Двойной клик (`< 400 мс`) запускает
+  приложение, drag (порог 8 px) при отпускании над панелью (`panel.position`/
+  `height`/`margin` + 6 px) пишет `PinnedApp` в `pinned.toml` без дублей.
+  Hot reload конфига и каталога + `SIGUSR1`. Тесты: 7.
+- **Панель.** Следит за `pinned.toml` через inotify (`Message::PinnedChanged` →
+  `reload_pinned`), закрепление с рабочего стола появляется без перезапуска.
+  Тесты: 28.
+- **`lumen-session`.** Супервизор расширен на `lumen-panel`, `lumen-wallpaper`
+  и `lumen-desktop`; у каждого компонента свой счётчик сбоев и backoff
+  1→2→4→8→16→30 с (сброс после 30 с стабильной работы), отсутствующие
+  опциональные бинарники пропускаются с записью в лог, stdout/stderr детей
+  пишутся в тот же лог; по `SIGTERM`/`SIGINT` всем детям шлётся `SIGTERM`,
+  через 2 с оставшиеся добиваются `SIGKILL`. Флаги `--panel`, `--wallpaper`,
+  `--desktop`, `--log`. Проверено на скриптах-заглушках: kill -9 панели →
+  перезапуск только её через 1 с, остальные живы; SIGTERM супервизора
+  останавливает всех. Тесты: 8.
+- **Конфиги и утилиты.** `configs/lumen/config.toml` — секция `[wallpaper]`;
+  `configs/labwc/autostart` больше не использует `swaybg`, запускает
+  `lumen-session`, fallback — `lumen-notifyd`/`lumen-wallpaper`/`lumen-desktop`/
+  `lumen-panel`; `lumen-ctl doctor` проверяет `lumen-wallpaper` и `lumen-desktop`,
+  `swaybg` убран.
+- **Живая проверка в сессии labwc:** обои видны сквозь прозрачный слой рабочего
+  стола; 9 иконок из `~/Desktop` с подписями; правый клик по пустому месту
+  открывает меню labwc; drag `btop++` на панель добавил `btop` в `pinned.toml`,
+  release-панель показала его среди закреплённых; удаление записи из
+  `pinned.toml` убрало кнопку без перезапуска; двойной клик и inotify-добавление
+  файла проверены в изолированном `XDG_CONFIG_HOME`. Отладочные логи первого
+  кадра удалены.
+- Тесты: 74 (14 + 3 + 7 + 7 + 28 + 8 + 7); `./scripts/check.sh` зелёный,
+  release-сборка workspace зелёная.
 - Обновлены `ROADMAP.md`, `docs/ARCHITECTURE.md`, `README.md`, `GUIDE.txt`.
 
 ## Как продолжать работу

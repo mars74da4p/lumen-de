@@ -38,11 +38,17 @@ wlroots, layer-shell, XWayland, темы и управление окнами. L
   сеть, звук, батарея (с зелёной молнией при зарядке), часы с датой и полоса
   «Показать рабочий стол» у правого края; панель на каждом выходе; раскладка по
   зонам `[panel.widgets]`; дальше — трей;
+- **обои** (`lumen-wallpaper`) — собственный слой `Layer::Background`: PNG/JPEG
+  (fill/fit/stretch) или цвет, на каждом выходе, hot reload и click-through;
+- **рабочий стол** (`lumen-desktop`) — иконки `.desktop` из `~/Desktop`
+  (XDG `user-dirs.dirs`) на прозрачном `Layer::Bottom`: двойной клик запускает
+  приложение, перетаскивание иконки на панель закрепляет его в `pinned.toml`;
 - **лаунчер** (`lumen-launcher`) — `.desktop`-приложения, fuzzy-поиск, иконки;
 - **уведомления** (`lumen-notifyd`) — `org.freedesktop.Notifications`, история, DND;
 - **OSD** (`lumen-osd`) — громкость и яркость;
 - **настройки** (`lumen-settings`) — редактор конфигов labwc и Lumen;
-- **сессия** (`lumen-session`) — супервизор, автозапуск, D-Bus activation;
+- **сессия** (`lumen-session`) — супервизор панели, обоев и рабочего стола,
+  автозапуск, перезапуск с backoff, позже D-Bus activation;
 - **`lumen-ctl`** — CLI для диагностики (`doctor`).
 
 Компоненты общаются через Wayland-протоколы и D-Bus. Никаких webview и Electron.
@@ -52,12 +58,15 @@ wlroots, layer-shell, XWayland, темы и управление окнами. L
 | Компонент | Статус | Комментарий |
 |---|---|---|
 | `lumen-common` | готово | общие пути, константы, хелперы |
-| `lumen-config` | готово | загрузка и проверка `config.toml` (serde + toml) |
+| `lumen-config` | готово | загрузка и проверка `config.toml` (serde + toml), включая `[wallpaper]` |
+| `lumen-apps` | готово | общий код `.desktop`, иконок приложений и `pinned.toml` |
 | `lumen-ctl` | готово | `doctor`: проверяет окружение, бинарники и конфиги |
 | `configs/labwc/*` | готово | стартовые `rc.xml`, `menu.xml`, `autostart`, `environment` |
 | `themes/Lumen` | готово | тема labwc в палитре Catppuccin Mocha |
-| `lumen-panel` | POC + задачи, столы и закрепление | layer-shell панель в стиле Windows 10: «Пуск», рабочие столы, задачи активного стола (foreign-toplevel) с иконками приложений и контекстным меню, закреплённые приложения (`pinned.toml`, без дублей окон), сеть/звук/батарея, часы/дата, мульти-выход, fractional scale, hot reload |
-| `lumen-session` | v0 | супервизор панели: лог, перезапуск с backoff, SIGTERM |
+| `lumen-panel` | POC + задачи, столы и закрепление | layer-shell панель в стиле Windows 10: «Пуск», рабочие столы, задачи активного стола (foreign-toplevel) с иконками приложений и контекстным меню, закреплённые приложения (`pinned.toml`, без дублей окон, hot reload), сеть/звук/батарея, часы/дата, мульти-выход, fractional scale, hot reload |
+| `lumen-wallpaper` | готово | обои на `Layer::Background` каждого выхода: PNG/JPEG или цвет, fill/fit/stretch, hot reload, `SIGUSR1`, click-through |
+| `lumen-desktop` | готово | иконки `.desktop` из каталога рабочего стола на прозрачном `Layer::Bottom`: двойной клик — запуск, drag на панель — закрепление, ghost-иконка, hot reload, `SIGUSR1` |
+| `lumen-session` | v0 | супервизор панели, обоев и рабочего стола: лог, независимый перезапуск с backoff, SIGTERM/SIGINT |
 | `lumen-launcher` | заглушка | Phase 3 |
 | `lumen-notifyd` | заглушка | Phase 4 |
 | `lumen-osd` | заглушка | Phase 4 |
@@ -76,8 +85,10 @@ cd ~/lumen-de
 # 2. Проверить, что окружение готово к labwc
 cargo run -p lumen-ctl -- doctor
 
-# 3. Проверить конфиг панели без запуска графики
+# 3. Проверить конфиги без запуска графики
 ./target/debug/lumen-panel --check-config --config configs/lumen/config.toml
+./target/debug/lumen-wallpaper --check-config --config configs/lumen/config.toml
+./target/debug/lumen-desktop --check-config --config configs/lumen/config.toml
 
 # 4. Запустить сессию (в labwc или вложенном labwc — см. GUIDE.txt)
 lumen-session
@@ -118,6 +129,9 @@ cargo run -p lumen-ctl -- version           # версия
                     StatusNotifierItem · org.freedesktop.Notifications
 ```
 
+Обои и иконки рабочего стола — отдельные layer-shell сервисы (`lumen-wallpaper`,
+`lumen-desktop`), которыми вместе с панелью управляет `lumen-session`.
+
 Подробнее: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## Roadmap (кратко)
@@ -126,7 +140,7 @@ cargo run -p lumen-ctl -- version           # версия
 |---|---|---|
 | 0 | **Bootstrap** — workspace, документация, конфиги, `lumen-ctl`, CI | готово |
 | 1 | **Panel** — layer-shell панель в стиле Windows 10, часы, hot reload, мульти-выход | готово (30-мин soak пройден) |
-| 2 | **Window ops** — задачи, рабочие столы, батарея, звук, сеть | в работе (задачи с иконками, фильтр по активному столу, контекстное меню, закреплённые приложения, столы, батарея, звук, сеть и зоны готовы; остался опциональный MPRIS) |
+| 2 | **Window ops** — задачи, рабочие столы, батарея, звук, сеть | в работе (задачи с иконками, фильтр по активному столу, контекстное меню, закреплённые приложения, столы, батарея, звук, сеть, зоны, обои и рабочий стол с перетаскиванием иконок готовы; остался опциональный MPRIS) |
 | 3 | **Launcher** — `.desktop`, fuzzy-поиск, иконки | запланировано |
 | 4 | **Notifyd + OSD** — уведомления, история, DND, OSD | запланировано |
 | 5 | **Tray** — SNI + DBusMenu | запланировано |
@@ -165,8 +179,8 @@ cargo run -p lumen-ctl -- version           # версия
 |---|---|
 | Композитор | **labwc** (не наш, не трогаем) |
 | Язык | **Rust 2024 edition**, MSRV 1.85 |
-| Wayland | `wayland-client` / `smithay-client-toolkit` / `calloop` через `iced_layershell` |
-| UI | **Iced 0.14** + `iced_layershell` 0.19 + `tiny-skia` (software renderer) |
+| Wayland | `wayland-client` / `smithay-client-toolkit` / `calloop`; для рабочего стола — `layershellev` с собственными ARGB8888-буферами |
+| UI | **Iced 0.14** + `iced_layershell` 0.19 + `tiny-skia` (панель, обои); `tiny-skia` + `resvg`/`usvg` + `cosmic-text` (иконки рабочего стола) |
 | D-Bus | `zbus` (план) |
 | Конфиги | `serde` + `toml` (используется в `lumen-config`) |
 | Сборка | release: `lto = "fat"`, `panic = "abort"`, `strip = true`, `opt-level = "s"` |

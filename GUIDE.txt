@@ -3,9 +3,12 @@ LUMEN — ГАЙД: КАК РАБОТАТЬ, КОДИТЬ И ТЕСТИРОВА�
 
 Сейчас в репозитории Phase 1 завершена: есть рабочая панель (lumen-panel)
 в стиле Windows 10 со списком задач (с иконками приложений и закреплением на панели)
-и рабочими столами, загрузчик конфига (lumen-config) и супервизор (lumen-session v0).
-Phase 2 в работе: задачи, закреплённые приложения, столы, батарея, звук, сеть и зоны
-виджетов готовы; дальше MPRIS (опционально) и Phase 3.
+и рабочими столами, загрузчик конфига (lumen-config), общий крейт приложений
+(lumen-apps), обои (lumen-wallpaper), иконки рабочего стола (lumen-desktop) и
+супервизор сессии (lumen-session).
+Phase 2 в работе: задачи, закреплённые приложения (в том числе перетаскиванием с
+рабочего стола), столы, батарея, звук, сеть, зоны виджетов, обои и рабочий стол
+готовы; дальше MPRIS (опционально) и Phase 3.
 Остальные компоненты — заглушки.
 Часть команд ниже описывает рабочий цикл, который используется по мере появления кода.
 
@@ -44,14 +47,17 @@ X11/XFCE. Это нормально: для разработки мы можем
     ~/lumen-de/
     ├── crates/
     │   ├── lumen-common/      общие пути XDG, константы, хелперы
-    │   ├── lumen-config/      схема и загрузка config.toml (serde + toml)
+    │   ├── lumen-config/      схема и загрузка config.toml (serde + toml), [wallpaper]
+    │   ├── lumen-apps/        .desktop, иконки приложений, pinned.toml
     │   ├── lumen-ctl/         CLI: doctor / version / help
     │   ├── lumen-panel/       панель (Phase 1 + задачи Phase 2, Windows 10 style)
+    │   ├── lumen-wallpaper/   обои: layer-shell Background на каждом выходе
+    │   ├── lumen-desktop/     иконки рабочего стола + drag-to-pin (layershellev)
     │   ├── lumen-launcher/    лаунчер (Phase 3)
     │   ├── lumen-notifyd/     уведомления (Phase 4)
     │   ├── lumen-osd/         OSD (Phase 4)
     │   ├── lumen-settings/    GUI настроек (Phase 6)
-    │   └── lumen-session/     супервизор сессии (Phase 1 v0 / Phase 6)
+    │   └── lumen-session/     супервизор панели, обоев и рабочего стола (Phase 2 / 6)
     ├── configs/
     │   ├── labwc/             rc.xml, menu.xml, autostart, environment
     │   └── lumen/config.toml  пример конфига оболочки
@@ -193,17 +199,20 @@ X11/XFCE. Это нормально: для разработки мы можем
 
 УРОВЕНЬ 3. ЗАПУСК БИНАРНИКА БЕЗ GUI
 
-Панель и сессию можно проверить без композитора:
+Панель, обои, рабочий стол и сессию можно проверить без композитора:
 
     ./target/debug/lumen-panel --version
     ./target/debug/lumen-panel --check-config --config configs/lumen/config.toml
+    ./target/debug/lumen-wallpaper --check-config --config configs/lumen/config.toml
+    ./target/debug/lumen-desktop --check-config --config configs/lumen/config.toml
     ./target/debug/lumen-panel --help
     ./target/debug/lumen-session --help
 
 `--check-config` парсит TOML и цвета, печатает `config ok` или ошибку и выходит.
-Для запуска в labwc используйте `lumen-session` — он сам найдёт `lumen-panel`
-рядом с собой (или в PATH), поднимет панель, запишет лог в
-`~/.local/state/lumen/session.log` и перезапустит её при падении.
+Для запуска в labwc используйте `lumen-session` — он найдёт `lumen-panel`,
+`lumen-wallpaper` и `lumen-desktop` рядом с собой (или в PATH), поднимет их,
+запишет лог в `~/.local/state/lumen/session.log` и перезапустит упавший компонент
+с backoff. Флаги: `--panel`, `--wallpaper`, `--desktop`, `--log`.
 
 УРОВЕНЬ 4. ВЛОЖЕННЫЙ LABWC (БЕЗОПАСНЫЙ СПОСОБ)
 
@@ -212,7 +221,7 @@ X11/XFCE. Это нормально: для разработки мы можем
 
 Сначала поставь минимальный набор, если ещё нет:
 
-    sudo pacman -S --needed foot swaybg wayland-utils grim slurp wl-clipboard
+    sudo pacman -S --needed foot wayland-utils grim slurp wl-clipboard
 
 Собери debug-бинарники:
 
@@ -252,7 +261,13 @@ X11/XFCE. Это нормально: для разработки мы можем
   - скриншот вывода: `grim /tmp/lumen-test/shot.png` (с теми же XDG_RUNTIME_DIR
     и WAYLAND_DISPLAY);
   - liveness/hot reload: `kill -USR1 $(pgrep -n lumen-panel)` перечитывает конфиг;
-    `kill -9 $(pgrep -n lumen-panel)` проверяет перезапуск через lumen-session.
+    `kill -9 $(pgrep -n lumen-panel)` проверяет перезапуск через lumen-session;
+  - обои: секция `[wallpaper]` в `config.toml` (`image`, `color`, `mode`), файл —
+    PNG/JPEG; при отсутствии/ошибке картинки рисуется `color`;
+  - рабочий стол: иконки `.desktop` из `XDG_DESKTOP_DIR` (fallback `~/Desktop`);
+    двойной клик запускает приложение, перетаскивание на панель пишет `pinned.toml`,
+    панель подхватывает закрепление без перезапуска; правый клик по пустому месту
+    открывает корневое меню labwc.
 
 Полезные вещи:
 
@@ -325,7 +340,7 @@ X11/XFCE. Это нормально: для разработки мы можем
       меню, pinned.toml рядом с config.toml; в покое значок 48 px, при запуске
       разворачивается в кнопку 200 px с подписью без дублей (группировка окон,
       «Закрыть все окна»), запуск через .desktop; перетаскивание с рабочего
-      стола — после появления своего сервиса обоев/рабочего стола;
+      стола пишет pinned.toml, панель hot-reload'ит его без перезапуска;
   [x] «Показать рабочий стол»: синяя полоса (accent * 0.85) у правого края во
       всю высоту панели; клик сворачивает все окна, повторный — разворачивает
       свёрнутые этим действием;
@@ -337,6 +352,26 @@ X11/XFCE. Это нормально: для разработки мы можем
   [x] зоны виджетов left/center/right из [panel.widgets], по умолчанию часы справа;
   [x] 30 минут работы — RSS не растёт (soak: 2 выхода, scale 1.5; RSS 5.6–6.5 МБ
       после плато, HWM 11.4 МБ, CPU 0.02%).
+
+ОБОИ (lumen-wallpaper)
+  [x] слой Layer::Background на каждом выходе, full-anchor, size=(0,0);
+  [x] PNG/JPEG в режимах fill/fit/stretch или сплошной цвет; ошибка картинки
+      не роняет сервис (логируется, остаётся цвет);
+  [x] hot reload config.toml + SIGUSR1, клики проходят сквозь слой;
+  [x] example config: `[wallpaper] image/color/mode` в configs/lumen/config.toml.
+
+РАБОЧИЙ СТОЛ (lumen-desktop)
+  [x] прозрачный слой Layer::Bottom (собственные ARGB8888-буферы layershellev),
+      обои видны сквозь рабочий стол; только ARGB8888, не Xrgb8888;
+  [x] сетка иконок .desktop из XDG_DESKTOP_DIR (fallback ~/Desktop), SVG/PNG
+      иконки и заглушка с первой буквой, подписи с обрезкой до 24 символов;
+  [x] input region только под ячейками: правый клик по пустому месту открывает
+      корневое меню labwc;
+  [x] двойной клик (< 400 мс) запускает приложение через lumen-apps::desktop;
+  [x] перетаскивание иконки (порог 8 px): ghost-иконка и подсветка полосы панели;
+      drop на панель пишет PinnedApp в pinned.toml (без дублей);
+  [x] hot reload каталога и конфига (inotify + SIGUSR1), кэш иконок и подписей;
+  [x] CLI --version/--help/--config/--check-config.
 
 ЛАУНЧЕР (lumen-launcher)
   [ ] открывается по Super / Super+Space;
@@ -350,10 +385,13 @@ X11/XFCE. Это нормально: для разработки мы можем
   [ ] busctl --user list | grep -i lumen показывает сервис;
   [ ] действия, replaces_id, таймаут, DND работают.
 
-СЕССИЯ (lumen-session) — v0
-  [x] запускает панель и пишет лог в ~/.local/state/lumen/session.log;
-  [x] kill -9 панели → перезапуск с backoff (1→2→4→8→16→30 с);
-  [x] корректно завершает панель по SIGTERM/SIGINT (2 с на graceful, затем SIGKILL).
+СЕССИЯ (lumen-session) — Phase 2
+  [x] запускает панель, обои и рабочий стол (опциональные отсутствующие
+      компоненты пропускаются) и пишет лог в ~/.local/state/lumen/session.log;
+  [x] kill -9 любого компонента → перезапуск только его с backoff
+      (1→2→4→8→16→30 с), остальные продолжают работать;
+  [x] корректно завершает все компоненты по SIGTERM/SIGINT (2 с на graceful,
+      затем SIGKILL); флаги --panel/--wallpaper/--desktop/--log.
 
 РЕСУРСЫ
 
@@ -460,7 +498,8 @@ RUST
 
   2. Поставить тестовые пакеты (если хочешь сразу запускать labwc):
 
-        sudo pacman -S --needed foot swaybg wayland-utils grim slurp wl-clipboard
+        sudo pacman -S --needed foot wayland-utils grim slurp wl-clipboard
 
-  3. Phase 1 soak пройден, Phase 2 почти закрыта: осталось опционально MPRIS;
-     дальше Phase 3 — лаунчер (`lumen-launcher`: .desktop, fuzzy-поиск, иконки).
+  3. Phase 1 soak пройден, Phase 2 почти закрыта: обои и рабочий стол готовы,
+     осталось опционально MPRIS; дальше Phase 3 — лаунчер (`lumen-launcher`:
+     .desktop, fuzzy-поиск, иконки).
