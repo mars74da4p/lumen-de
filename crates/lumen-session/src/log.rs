@@ -2,13 +2,14 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::Local;
 
 /// Writer for `~/.local/state/lumen/session.log`.
 pub struct Logger {
     file: File,
+    path: PathBuf,
     echo: bool,
 }
 
@@ -21,8 +22,14 @@ impl Logger {
         let file = OpenOptions::new().create(true).append(true).open(path)?;
         Ok(Self {
             file,
+            path: path.to_path_buf(),
             echo: io::stderr().is_terminal(),
         })
+    }
+
+    /// Path of the log file.
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     /// Writes one timestamped line.

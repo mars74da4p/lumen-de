@@ -1,9 +1,13 @@
 //! Process supervisor with exponential restart backoff.
+//!
+//! Every component (panel, wallpaper, desktop icons) runs as its own child
+//! process with an independent failure counter and restart schedule. A crash
+//! in one component never stops the others.
 
 use std::env;
 use std::fs::OpenOptions;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,12 +24,25 @@ const BASE_DELAY_SECS: u64 = 1;
 const MAX_DELAY_SECS: u64 = 30;
 /// Grace period between SIGTERM and SIGKILL on shutdown.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+/// Supervisor loop tick.
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// One supervised component.
+#[derive(Debug, Clone)]
+pub struct Component {
+    /// Short name used in log lines (`panel`, `wallpaper`, `desktop`).
+    pub name: &'static str,
+    /// Binary to run.
+    pub binary: PathBuf,
+    /// Missing optional components are skipped instead of retried forever.
+    pub optional: bool,
+}
 
 /// Supervisor configuration.
 #[derive(Debug, Clone)]
 pub struct SupervisorConfig {
-    /// Panel binary to run.
-    pub panel: PathBuf,
+    /// Components to supervise, in start order.
+    pub components: Vec<Component>,
     /// Log file path.
     pub log_path: PathBuf,
 }
@@ -54,79 +71,187 @@ pub fn find_binary(name: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// True when `binary` exists as an explicit path or as an executable in `PATH`.
+#[must_use]
+pub fn binary_available(binary: &Path) -> bool {
+    if binary.components().count() > 1 {
+        return binary.is_file();
+    }
+    env::var_os("PATH")
+        .map(|paths| env::split_paths(&paths).any(|dir| is_executable(&dir.join(binary))))
+        .unwrap_or(false)
+}
+
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .map(|meta| meta.is_file() && (meta.permissions().mode() & 0o111) != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &Path) -> bool {
+    path.is_file()
+}
+
+struct Managed {
+    component: Component,
+    child: Option<Child>,
+    failures: u32,
+    started_at: Instant,
+    next_start: Instant,
+}
+
+impl Managed {
+    fn new(component: Component) -> Self {
+        let now = Instant::now();
+        Self {
+            component,
+            child: None,
+            failures: 0,
+            started_at: now,
+            next_start: now,
+        }
+    }
+}
+
 /// Runs the supervisor loop until `shutdown` is set.
 pub fn run(config: &SupervisorConfig, shutdown: Arc<AtomicBool>) -> io::Result<()> {
     let mut logger = Logger::open(&config.log_path)?;
+    let names: Vec<&str> = config
+        .components
+        .iter()
+        .map(|component| component.name)
+        .collect();
     logger.line(format!(
-        "session supervisor started (pid {}, panel {})",
+        "session supervisor started (pid {}, components: {})",
         std::process::id(),
-        config.panel.display()
+        names.join(", ")
     ));
 
-    let mut failures: u32 = 0;
-
-    loop {
-        if shutdown.load(Ordering::Relaxed) {
-            break;
+    let mut managed = Vec::new();
+    for component in &config.components {
+        if component.optional && !binary_available(&component.binary) {
+            logger.line(format!(
+                "skipping {}: {} not found",
+                component.name,
+                component.binary.display()
+            ));
+            continue;
         }
-
-        let started_at = Instant::now();
-        let child = match spawn_child(config, &mut logger) {
-            Ok(child) => child,
-            Err(err) => {
-                failures = failures.saturating_add(1);
-                logger.line(format!("failed to start {}: {err}", config.panel.display()));
-                let delay = backoff(failures);
-                logger.line(format!("restarting in {}s", delay.as_secs()));
-                if !sleep_interruptible(delay, &shutdown) {
-                    break;
-                }
-                continue;
-            }
-        };
-
-        let pid = child.id();
-        logger.line(format!("started {} (pid {pid})", config.panel.display()));
-
-        let status = match wait_for_exit(child, &shutdown, &mut logger) {
-            WaitOutcome::Exited(status) => status,
-            WaitOutcome::Shutdown => {
-                logger.line("session supervisor stopped");
-                return Ok(());
-            }
-        };
-
-        let ran = started_at.elapsed();
-        logger.line(format!(
-            "panel (pid {pid}) exited after {:.1}s: {}",
-            ran.as_secs_f64(),
-            describe_status(status)
-        ));
-
-        if ran >= STABLE_RUN {
-            failures = 0;
-        } else {
-            failures = failures.saturating_add(1);
-        }
-        let delay = backoff(failures.max(1));
-        logger.line(format!("restarting in {}s", delay.as_secs()));
-        if !sleep_interruptible(delay, &shutdown) {
-            break;
-        }
+        managed.push(Managed::new(component.clone()));
     }
 
+    while !shutdown.load(Ordering::Relaxed) {
+        let now = Instant::now();
+        for entry in &mut managed {
+            if entry.child.is_some() {
+                poll_running(entry, &mut logger, now);
+            } else if now >= entry.next_start {
+                start_component(entry, &mut logger, now);
+            }
+        }
+        thread::sleep(POLL_INTERVAL);
+    }
+
+    shutdown_all(&mut managed, &mut logger);
     logger.line("session supervisor stopped");
     Ok(())
 }
 
-fn spawn_child(config: &SupervisorConfig, logger: &mut Logger) -> io::Result<Child> {
+fn poll_running(entry: &mut Managed, logger: &mut Logger, now: Instant) {
+    let Some(child) = entry.child.as_mut() else {
+        return;
+    };
+    let pid = child.id();
+    match child.try_wait() {
+        Ok(Some(status)) => {
+            entry.child = None;
+            let ran = entry.started_at.elapsed();
+            logger.line(format!(
+                "{} (pid {pid}) exited after {:.1}s: {}",
+                entry.component.name,
+                ran.as_secs_f64(),
+                describe_status(Some(status))
+            ));
+            schedule_restart(entry, logger, now, ran >= STABLE_RUN);
+        }
+        Ok(None) => {}
+        Err(err) => {
+            logger.line(format!(
+                "wait error for {} (pid {pid}): {err}; killing",
+                entry.component.name
+            ));
+            let _ = child.kill();
+            let _ = child.wait();
+            entry.child = None;
+            let ran = entry.started_at.elapsed();
+            logger.line(format!(
+                "{} (pid {pid}) exited after {:.1}s: killed",
+                entry.component.name,
+                ran.as_secs_f64()
+            ));
+            schedule_restart(entry, logger, now, ran >= STABLE_RUN);
+        }
+    }
+}
+
+fn start_component(entry: &mut Managed, logger: &mut Logger, now: Instant) {
+    match spawn_child(&entry.component.binary, logger) {
+        Ok(child) => {
+            let pid = child.id();
+            logger.line(format!(
+                "started {} {} (pid {pid})",
+                entry.component.name,
+                entry.component.binary.display()
+            ));
+            entry.child = Some(child);
+            entry.started_at = now;
+        }
+        Err(err) => {
+            logger.line(format!(
+                "failed to start {} {}: {err}",
+                entry.component.name,
+                entry.component.binary.display()
+            ));
+            entry.failures = entry.failures.saturating_add(1);
+            let delay = backoff(entry.failures);
+            logger.line(format!(
+                "restarting {} in {}s",
+                entry.component.name,
+                delay.as_secs()
+            ));
+            entry.next_start = now + delay;
+        }
+    }
+}
+
+fn schedule_restart(entry: &mut Managed, logger: &mut Logger, now: Instant, stable: bool) {
+    if stable {
+        entry.failures = 0;
+    } else {
+        entry.failures = entry.failures.saturating_add(1);
+    }
+    let delay = backoff(entry.failures.max(1));
+    logger.line(format!(
+        "restarting {} in {}s",
+        entry.component.name,
+        delay.as_secs()
+    ));
+    entry.next_start = now + delay;
+}
+
+fn spawn_child(binary: &Path, logger: &mut Logger) -> io::Result<Child> {
+    // Children share the log file through inherited stdout/stderr; the logger
+    // itself keeps a separate append handle. Every write is one short line.
     let log = OpenOptions::new()
         .create(true)
         .append(true)
-        .open(&config.log_path)?;
+        .open(logger.path())?;
     let err_log = log.try_clone()?;
 
-    let result = Command::new(&config.panel)
+    let result = Command::new(binary)
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(err_log))
@@ -138,46 +263,57 @@ fn spawn_child(config: &SupervisorConfig, logger: &mut Logger) -> io::Result<Chi
     result
 }
 
-enum WaitOutcome {
-    Exited(Option<ExitStatus>),
-    Shutdown,
-}
-
-fn wait_for_exit(mut child: Child, shutdown: &AtomicBool, logger: &mut Logger) -> WaitOutcome {
-    loop {
-        if shutdown.load(Ordering::Relaxed) {
+fn shutdown_all(managed: &mut [Managed], logger: &mut Logger) {
+    let mut running: Vec<(&mut Managed, u32)> = Vec::new();
+    for entry in managed.iter_mut() {
+        if let Some(child) = entry.child.as_mut() {
+            let pid = child.id();
             logger.line(format!(
-                "shutdown requested, terminating panel (pid {})",
-                child.id()
+                "shutdown requested, terminating {} (pid {pid})",
+                entry.component.name
             ));
-            terminate(&mut child, SHUTDOWN_GRACE);
-            return WaitOutcome::Shutdown;
+            send_sigterm(child);
+            running.push((entry, pid));
         }
-        match child.try_wait() {
-            Ok(Some(status)) => return WaitOutcome::Exited(Some(status)),
-            Ok(None) => thread::sleep(Duration::from_millis(100)),
-            Err(err) => {
-                logger.line(format!("wait error: {err}; killing panel"));
-                let _ = child.kill();
-                let _ = child.wait();
-                return WaitOutcome::Exited(None);
+    }
+    if running.is_empty() {
+        return;
+    }
+
+    let deadline = Instant::now() + SHUTDOWN_GRACE;
+    loop {
+        let mut any_alive = false;
+        for (entry, _) in &mut running {
+            let Some(child) = entry.child.as_mut() else {
+                continue;
+            };
+            match child.try_wait() {
+                Ok(Some(_)) => entry.child = None,
+                Ok(None) => any_alive = true,
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    entry.child = None;
+                }
             }
         }
+        if !any_alive || Instant::now() >= deadline {
+            break;
+        }
+        thread::sleep(POLL_INTERVAL);
     }
-}
 
-fn terminate(child: &mut Child, grace: Duration) {
-    send_sigterm(child);
-    let deadline = Instant::now() + grace;
-    while Instant::now() < deadline {
-        match child.try_wait() {
-            Ok(Some(_)) => return,
-            Ok(None) => thread::sleep(Duration::from_millis(50)),
-            Err(_) => break,
+    for (entry, pid) in running {
+        if let Some(child) = entry.child.as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+            logger.line(format!(
+                "{} (pid {pid}) did not stop in time; killed",
+                entry.component.name
+            ));
+            entry.child = None;
         }
     }
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 fn send_sigterm(child: &mut Child) {
@@ -189,17 +325,6 @@ fn send_sigterm(child: &mut Child) {
             let _ = child.kill();
         }
     }
-}
-
-fn sleep_interruptible(duration: Duration, shutdown: &AtomicBool) -> bool {
-    let deadline = Instant::now() + duration;
-    while Instant::now() < deadline {
-        if shutdown.load(Ordering::Relaxed) {
-            return false;
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    !shutdown.load(Ordering::Relaxed)
 }
 
 fn describe_status(status: Option<ExitStatus>) -> String {
@@ -243,5 +368,15 @@ mod tests {
             .status()
             .expect("sh should run");
         assert_eq!(describe_status(Some(status)), "exit code 7");
+    }
+
+    #[test]
+    fn binary_available_checks_explicit_path_and_path_entries() {
+        assert!(binary_available(Path::new("/bin/sh")));
+        assert!(!binary_available(Path::new("/nonexistent/lumen-panel")));
+        assert!(binary_available(Path::new("sh")));
+        assert!(!binary_available(Path::new(
+            "lumen-definitely-missing-binary"
+        )));
     }
 }

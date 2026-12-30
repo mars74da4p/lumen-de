@@ -1,9 +1,10 @@
 //! `lumen-session` — session supervisor for the Lumen desktop shell.
 //!
-//! Phase 1 v0: starts `lumen-panel`, logs to
-//! `${XDG_STATE_HOME:-~/.local/state}/lumen/session.log`, restarts the panel
-//! with exponential backoff if it exits, and stops it on SIGTERM/SIGINT.
-//! The full session manager (more components, D-Bus, systemd) lands in Phase 6.
+//! Starts `lumen-panel`, `lumen-wallpaper` and `lumen-desktop`, logs to
+//! `${XDG_STATE_HOME:-~/.local/state}/lumen/session.log`, restarts each
+//! component with exponential backoff if it exits, and stops all children on
+//! SIGTERM/SIGINT. The full session manager (D-Bus activation, systemd)
+//! lands in Phase 6.
 
 mod log;
 mod supervisor;
@@ -17,7 +18,7 @@ use std::sync::atomic::AtomicBool;
 use lumen_common::{LumenPaths, VERSION};
 use signal_hook::consts::{SIGINT, SIGTERM};
 
-use crate::supervisor::{SupervisorConfig, find_binary};
+use crate::supervisor::{Component, SupervisorConfig, find_binary};
 
 fn main() -> ExitCode {
     match run() {
@@ -50,6 +51,8 @@ where
     I: IntoIterator<Item = String>,
 {
     let mut panel = find_binary("lumen-panel");
+    let mut wallpaper = find_binary("lumen-wallpaper");
+    let mut desktop = find_binary("lumen-desktop");
     let mut log_path = paths.session_log();
     let mut args = args.into_iter();
 
@@ -69,6 +72,18 @@ where
                     .ok_or_else(|| "--panel requires a path".to_string())?;
                 panel = PathBuf::from(value);
             }
+            "--wallpaper" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| "--wallpaper requires a path".to_string())?;
+                wallpaper = PathBuf::from(value);
+            }
+            "--desktop" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| "--desktop requires a path".to_string())?;
+                desktop = PathBuf::from(value);
+            }
             "--log" => {
                 let value = args
                     .next()
@@ -79,7 +94,27 @@ where
         }
     }
 
-    Ok(Some(SupervisorConfig { panel, log_path }))
+    let components = vec![
+        Component {
+            name: "panel",
+            binary: panel,
+            optional: false,
+        },
+        Component {
+            name: "wallpaper",
+            binary: wallpaper,
+            optional: true,
+        },
+        Component {
+            name: "desktop",
+            binary: desktop,
+            optional: true,
+        },
+    ];
+    Ok(Some(SupervisorConfig {
+        components,
+        log_path,
+    }))
 }
 
 fn print_help() {
@@ -89,10 +124,12 @@ fn print_help() {
          USAGE:\n  lumen-session [OPTIONS]\n\
          \n\
          OPTIONS:\n\
-         \x20 --panel <PATH>   Panel binary to supervise (default: sibling or PATH)\n\
-         \x20 --log <PATH>     Log file (default: ~/.local/state/lumen/session.log)\n\
-         \x20 -V, --version    Print version and exit\n\
-         \x20 -h, --help       Print this help and exit"
+         \x20 --panel <PATH>      Panel binary to supervise (default: sibling or PATH)\n\
+         \x20 --wallpaper <PATH>  Wallpaper service binary (optional)\n\
+         \x20 --desktop <PATH>    Desktop icons service binary (optional)\n\
+         \x20 --log <PATH>        Log file (default: ~/.local/state/lumen/session.log)\n\
+         \x20 -V, --version       Print version and exit\n\
+         \x20 -h, --help          Print this help and exit"
     );
 }
 
@@ -115,8 +152,32 @@ mod tests {
         )
         .expect("args should parse")
         .expect("should run");
-        assert_eq!(config.panel, Path::new("/tmp/panel"));
+        assert_eq!(config.components[0].name, "panel");
+        assert_eq!(config.components[0].binary, Path::new("/tmp/panel"));
+        assert!(!config.components[0].optional);
+        let names: Vec<&str> = config.components.iter().map(|c| c.name).collect();
+        assert_eq!(names, ["panel", "wallpaper", "desktop"]);
         assert_eq!(config.log_path, Path::new("/tmp/session.log"));
+    }
+
+    #[test]
+    fn parses_wallpaper_and_desktop_overrides() {
+        let paths = LumenPaths::from_env();
+        let config = parse_args(
+            [
+                "--wallpaper".to_string(),
+                "/tmp/wallpaper".to_string(),
+                "--desktop".to_string(),
+                "/tmp/desktop".to_string(),
+            ],
+            &paths,
+        )
+        .expect("args should parse")
+        .expect("should run");
+        assert_eq!(config.components[1].binary, Path::new("/tmp/wallpaper"));
+        assert_eq!(config.components[2].binary, Path::new("/tmp/desktop"));
+        assert!(config.components[1].optional);
+        assert!(config.components[2].optional);
     }
 
     #[test]
@@ -124,6 +185,8 @@ mod tests {
         let paths = LumenPaths::from_env();
         assert!(parse_args(["--nope".to_string()], &paths).is_err());
         assert!(parse_args(["--panel".to_string()], &paths).is_err());
+        assert!(parse_args(["--wallpaper".to_string()], &paths).is_err());
+        assert!(parse_args(["--desktop".to_string()], &paths).is_err());
         assert!(parse_args(["--log".to_string()], &paths).is_err());
     }
 
