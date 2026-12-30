@@ -1424,6 +1424,8 @@ dependencies = [
  "moxcms",
  "num-traits",
  "png 0.18.1",
+ "zune-core 0.5.6",
+ "zune-jpeg 0.5.19",
 ]
 
 [[package]]
@@ -1722,6 +1724,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f66e8d5d03f609abc3a39e6f08e4164ebf1447a732906d39eb9b99b7919ef39"
 
 [[package]]
+name = "lumen-apps"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "toml",
+]
+
+[[package]]
 name = "lumen-common"
 version = "0.1.0"
 
@@ -1738,6 +1748,23 @@ name = "lumen-ctl"
 version = "0.1.0"
 dependencies = [
  "lumen-common",
+]
+
+[[package]]
+name = "lumen-desktop"
+version = "0.1.0"
+dependencies = [
+ "cosmic-text",
+ "image",
+ "layershellev",
+ "lumen-apps",
+ "lumen-common",
+ "lumen-config",
+ "notify",
+ "resvg",
+ "signal-hook",
+ "tiny-skia",
+ "wayland-client",
 ]
 
 [[package]]
@@ -1763,13 +1790,12 @@ dependencies = [
  "iced_layershell",
  "image",
  "libc",
+ "lumen-apps",
  "lumen-common",
  "lumen-config",
  "notify",
- "serde",
  "signal-hook",
  "smol",
- "toml",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
@@ -1789,6 +1815,20 @@ dependencies = [
 [[package]]
 name = "lumen-settings"
 version = "0.1.0"
+
+[[package]]
+name = "lumen-wallpaper"
+version = "0.1.0"
+dependencies = [
+ "iced",
+ "iced_layershell",
+ "image",
+ "lumen-common",
+ "lumen-config",
+ "notify",
+ "signal-hook",
+ "smol",
+]
 
 [[package]]
 name = "lyon"
@@ -2663,7 +2703,7 @@ dependencies = [
  "svgtypes",
  "tiny-skia",
  "usvg",
- "zune-jpeg",
+ "zune-jpeg 0.4.21",
 ]
 
 [[package]]
@@ -4361,12 +4401,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3f423a2c17029964870cfaabb1f13dfab7d092a62a29a89264f4d36990ca414a"
 
 [[package]]
+name = "zune-core"
+version = "0.5.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a0c9618cb48dd637f299644aee840956c4e0a4c758e53740bed4f0a780c595a"
+
+[[package]]
 name = "zune-jpeg"
 version = "0.4.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29ce2c8a9384ad323cf564b67da86e21d3cfdff87908bc1223ed5c99bc792713"
 dependencies = [
- "zune-core",
+ "zune-core 0.4.12",
+]
+
+[[package]]
+name = "zune-jpeg"
+version = "0.5.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e39092388c778273591853da532df6a144145767ed5e4f7ab7c909e1bd59ca15"
+dependencies = [
+ "zune-core 0.5.6",
 ]
 
 [[package]]

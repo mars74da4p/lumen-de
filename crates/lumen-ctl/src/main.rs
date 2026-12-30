@@ -55,13 +55,14 @@ fn doctor() {
 
     println!();
     println!("Binaries:");
-    let wanted_bins: [(&str, &str, bool); 8] = [
+    let wanted_bins: [(&str, &str, bool); 9] = [
         ("labwc", "композитор (обязателен)", true),
         ("lumen-panel", "панель", false),
+        ("lumen-wallpaper", "обои", false),
+        ("lumen-desktop", "иконки рабочего стола", false),
         ("lumen-launcher", "лаунчер", false),
         ("lumen-notifyd", "демон уведомлений", false),
         ("lumen-session", "супервизор сессии", false),
-        ("swaybg", "обои", false),
         ("foot", "терминал по умолчанию", false),
         ("xdg-desktop-portal-wlr", "порталы wlroots", false),
     ];
@@ -106,7 +107,7 @@ fn doctor() {
         );
     } else {
         println!("Вердикт: labwc не установлен — это нормально для scaffold-фазы.");
-        println!("Подсказка (Arch): sudo pacman -S labwc swaybg foot");
+        println!("Подсказка (Arch): sudo pacman -S labwc foot");
     }
 }
 

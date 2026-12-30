@@ -27,6 +27,13 @@ format = "%H:%M" # верхняя строка трея; %H:%M:%S — если �
 date_format = "%d.%m.%Y" # нижняя строка трея; пустая строка — скрыть дату
 tooltip_format = "%A, %d %B %Y"
 
+# Обои рабочего стола (сервис lumen-wallpaper). image — путь к PNG/JPEG
+# (поддерживается ~), пустая строка — сплошной цвет. mode: fill, fit, stretch.
+[wallpaper]
+image = ""
+color = "#1e1e2e"
+mode = "fill"
+
 [launcher]
 terminal = "foot"
 max_results = 12

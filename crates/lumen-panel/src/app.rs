@@ -18,14 +18,15 @@ use iced_layershell::reexport::{Anchor, PopupAnchor, PopupGravity};
 use iced_layershell::to_layer_message;
 use lumen_config::{Config, PanelPosition, Rgb};
 
-use crate::app_icons::{self, AppIcon};
+use lumen_apps::app_icons::{self, AppIcon};
+use lumen_apps::desktop;
+use lumen_apps::pinned::{PinnedApp, PinnedStore};
+
 use crate::clock;
-use crate::desktop;
 use crate::icons::{
     AppPlaceholder, ICON_SIZE, IconKind, MENU_ICON_SIZE, MenuIcon, MenuIconKind, StatusIcon,
 };
 use crate::logo::{LumenMark, MARK_SIZE};
-use crate::pinned::{PinnedApp, PinnedStore};
 use crate::status::{BatteryInfo, NetworkInfo, StatusHandle, StatusUpdate, VolumeInfo};
 use crate::tasks::{Command as TaskCommand, TaskInfo, TasksHandle};
 use crate::watch;
@@ -39,6 +40,8 @@ pub enum Message {
     Tick,
     /// The config file changed on disk.
     ConfigChanged,
+    /// `pinned.toml` changed on disk (for example after a desktop drag).
+    PinnedChanged,
     /// The menu button was pressed.
     Launch,
     /// A layer surface was created for an output.
@@ -221,6 +224,7 @@ impl Panel {
                 Task::none()
             }
             Message::ConfigChanged => self.reload_config(),
+            Message::PinnedChanged => self.reload_pinned(),
             Message::Launch => {
                 match ProcessCommand::new("lumen-launcher").spawn() {
                     Ok(mut child) => {
@@ -652,6 +656,28 @@ impl Panel {
             .into()
     }
 
+    /// Reloads `pinned.toml` after an external change (desktop drag-and-drop)
+    /// and resolves icons for newly pinned applications.
+    fn reload_pinned(&mut self) -> Task<Message> {
+        let path = self.config_path.with_file_name("pinned.toml");
+        self.pinned = PinnedStore::load(path);
+        for pin in self.pinned.apps() {
+            if !self.app_icons.contains_key(&pin.app_id) {
+                let icon = app_icons::resolve_with(&pin.app_id, pin.desktop_id.as_deref());
+                self.app_icons.insert(pin.app_id.clone(), icon);
+            }
+        }
+        let menu_missing = self.menu.as_ref().is_some_and(|menu| match &menu.target {
+            MenuTarget::Pinned(app_id) => !self.pinned.is_pinned(app_id),
+            MenuTarget::Task(id) => !self.tasks.iter().any(|task| task.id == *id),
+        });
+        if menu_missing {
+            self.close_task_menu()
+        } else {
+            Task::none()
+        }
+    }
+
     fn reload_config(&mut self) -> Task<Message> {
         let new_config = match lumen_config::load(&self.config_path) {
             Ok(config) => config,
@@ -946,6 +972,10 @@ impl Panel {
             Subscription::run_with(self.config_path.clone(), |path: &PathBuf| {
                 config_stream(path)
             }),
+            Subscription::run_with(
+                self.config_path.with_file_name("pinned.toml"),
+                |path: &PathBuf| pinned_stream(path),
+            ),
             Subscription::run(signal_stream),
             Subscription::run_with(tasks_key, |key| tasks_stream(key.events.clone())),
             Subscription::run_with(workspaces_key, |key| workspaces_stream(key.events.clone())),
@@ -1648,6 +1678,14 @@ fn config_stream(path: &Path) -> iced::futures::stream::BoxStream<'static, Messa
 
     watch::watch_config(path.to_path_buf())
         .map(|()| Message::ConfigChanged)
+        .boxed()
+}
+
+fn pinned_stream(path: &Path) -> iced::futures::stream::BoxStream<'static, Message> {
+    use iced::futures::StreamExt;
+
+    watch::watch_config(path.to_path_buf())
+        .map(|()| Message::PinnedChanged)
         .boxed()
 }
 

@@ -10,7 +10,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::desktop;
+use crate::desktop::{self, DesktopEntry};
 
 /// Resolved icon file for an application.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,8 +38,16 @@ pub fn resolve_with(app_id: &str, desktop_id: Option<&str>) -> Option<AppIcon> {
     if app_id.is_empty() && entry.is_none() {
         return None;
     }
+    resolve_for(app_id, entry.as_ref())
+}
 
-    let desktop_icon = entry.as_ref().and_then(|entry| entry.icon.as_deref());
+/// Resolves the icon for an already parsed `.desktop` entry (desktop icons).
+pub fn resolve_entry(entry: &DesktopEntry) -> Option<AppIcon> {
+    resolve_for(&entry.id, Some(entry))
+}
+
+fn resolve_for(app_id: &str, entry: Option<&DesktopEntry>) -> Option<AppIcon> {
+    let desktop_icon = entry.and_then(|entry| entry.icon.as_deref());
     if let Some(icon) = desktop_icon.filter(|icon| icon.starts_with('/')) {
         if let Some(found) = classify_path(Path::new(icon)) {
             return Some(found);

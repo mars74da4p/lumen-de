@@ -1,0 +1,24 @@
+[package]
+name = "lumen-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Desktop icons layer-shell service for the Lumen desktop shell"
+
+[dependencies]
+lumen-common.workspace = true
+lumen-config.workspace = true
+lumen-apps.workspace = true
+# Layer-shell client with our own ARGB8888 shm buffers: the iced tiny-skia
+# backend presents XRGB8888 via softbuffer and cannot be transparent.
+layershellev = "0.19.1"
+wayland-client = "0.31"
+notify = "9"
+signal-hook = "0.3"
+image = { version = "0.25", default-features = false, features = ["png"] }
+tiny-skia = "0.11"
+cosmic-text = "0.15"
+resvg = { version = "0.45", default-features = false }

@@ -13,6 +13,7 @@ repository = "https://github.com/mars74da4p/lumen-de"
 [workspace.dependencies]
 lumen-common = { path = "crates/lumen-common" }
 lumen-config = { path = "crates/lumen-config" }
+lumen-apps = { path = "crates/lumen-apps" }
 
 # Ultra-light release profile: small binary, no unwind tables, stripped.
 [profile.release]

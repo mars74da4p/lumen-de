@@ -1,0 +1,19 @@
+[package]
+name = "lumen-wallpaper"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Layer-shell wallpaper daemon for the Lumen desktop shell"
+
+[dependencies]
+lumen-common.workspace = true
+lumen-config.workspace = true
+iced = { version = "0.14", default-features = false, features = ["tiny-skia", "crisp", "smol", "wayland", "image-without-codecs"] }
+iced_layershell = { version = "0.19.1", default-features = false }
+notify = "9"
+signal-hook = "0.3"
+smol = "2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

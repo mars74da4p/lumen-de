@@ -22,6 +22,8 @@ pub const MAX_CONFIG_BYTES: u64 = 256 * 1024;
 pub struct Config {
     /// Panel settings (`[panel]`).
     pub panel: PanelConfig,
+    /// Wallpaper settings (`[wallpaper]`).
+    pub wallpaper: WallpaperConfig,
 }
 
 /// Panel geometry and appearance (`[panel]`).
@@ -59,6 +61,41 @@ impl Default for PanelConfig {
             clock: ClockConfig::default(),
         }
     }
+}
+
+/// Wallpaper settings (`[wallpaper]`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct WallpaperConfig {
+    /// Image path (PNG/JPEG); supports `~`. Empty means a solid color.
+    pub image: String,
+    /// Solid background color, also used when the image cannot be loaded.
+    pub color: Rgb,
+    /// How the image is scaled to the output.
+    pub mode: WallpaperMode,
+}
+
+impl Default for WallpaperConfig {
+    fn default() -> Self {
+        Self {
+            image: String::new(),
+            color: Rgb::new(0x1e, 0x1e, 0x2e),
+            mode: WallpaperMode::Fill,
+        }
+    }
+}
+
+/// How the wallpaper image fills the output (`[wallpaper] mode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WallpaperMode {
+    /// Scale to cover the whole output, cropping the excess.
+    #[default]
+    Fill,
+    /// Scale to fit inside the output, letterboxing if needed.
+    Fit,
+    /// Stretch to the exact output size.
+    Stretch,
 }
 
 /// Screen edge for the panel.
@@ -276,6 +313,29 @@ mod tests {
             config.panel.widgets.right,
             vec!["network", "volume", "battery", "clock"]
         );
+        assert_eq!(config.wallpaper.image, "");
+        assert_eq!(config.wallpaper.color, Rgb::new(0x1e, 0x1e, 0x2e));
+        assert_eq!(config.wallpaper.mode, WallpaperMode::Fill);
+    }
+
+    #[test]
+    fn parses_wallpaper_section() {
+        let config = from_toml(
+            r##"
+            [wallpaper]
+            image = "~/Pictures/wall.png"
+            color = "#101820"
+            mode = "fit"
+            "##,
+        )
+        .expect("wallpaper config should parse");
+        assert_eq!(config.wallpaper.image, "~/Pictures/wall.png");
+        assert_eq!(config.wallpaper.color, Rgb::new(0x10, 0x18, 0x20));
+        assert_eq!(config.wallpaper.mode, WallpaperMode::Fit);
+
+        let err = from_toml("[wallpaper]\nmode = \"zoom\"\n").unwrap_err();
+        assert!(matches!(err, ConfigError::Parse(_)));
+        assert!(from_toml("[wallpaper]\nmode = \"zoom\"\n").is_err());
     }
 
     #[test]

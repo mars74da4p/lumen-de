@@ -7,22 +7,17 @@ export XDG_CURRENT_DESKTOP=labwc
 export XDG_SESSION_DESKTOP=Lumen
 export XDG_SESSION_TYPE=wayland
 
-# Обои: ${XDG_CONFIG_HOME:-~/.config}/lumen/wallpaper — путь к картинке.
-WALLPAPER="${XDG_CONFIG_HOME:-$HOME/.config}/lumen/wallpaper"
-if [ -f "$WALLPAPER" ] && command -v swaybg >/dev/null 2>&1; then
-    swaybg -m fill -i "$WALLPAPER" >/dev/null 2>&1 &
-fi
-
 # Оболочка Lumen.
-# Когда появится lumen-session (Phase 1 v0), он сам поднимет остальные компоненты.
-# Пока бинарники — заглушки, поэтому fallback запускает панель/notifyd напрямую,
-# если они вообще установлены в PATH.
+# lumen-session поднимает панель, обои (lumen-wallpaper) и иконки рабочего стола
+# (lumen-desktop), перезапуская каждый компонент с backoff. Обои настраиваются
+# в ${XDG_CONFIG_HOME:-~/.config}/lumen/config.toml, секция [wallpaper].
+# Если lumen-session не установлен, запускаем компоненты напрямую.
 LUMEN_BIN="${XDG_BIN_HOME:-$HOME/.local/bin}"
 
 if command -v lumen-session >/dev/null 2>&1; then
     lumen-session >/dev/null 2>&1 &
 else
-    for bin in lumen-notifyd lumen-panel; do
+    for bin in lumen-notifyd lumen-wallpaper lumen-desktop lumen-panel; do
         if command -v "$bin" >/dev/null 2>&1; then
             "$bin" >/dev/null 2>&1 &
         elif [ -x "$LUMEN_BIN/$bin" ]; then

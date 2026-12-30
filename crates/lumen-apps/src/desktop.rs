@@ -95,6 +95,58 @@ pub fn find_by_id(id: &str) -> Option<DesktopEntry> {
         .and_then(|(stem, path)| read_entry(&path, &stem))
 }
 
+/// Reads a `.desktop` file at an explicit path (for example an icon on the
+/// user's desktop directory). Hidden entries and non-applications are skipped;
+/// the entry id is the file stem.
+#[must_use]
+pub fn load_file(path: &Path) -> Option<DesktopEntry> {
+    let stem = path.file_stem().and_then(|stem| stem.to_str())?;
+    read_entry(path, stem)
+}
+
+/// Directory shown as the user's desktop (`$XDG_DESKTOP_DIR` from
+/// `user-dirs.dirs`, falling back to `$HOME/Desktop`).
+#[must_use]
+pub fn user_desktop_dir() -> Option<PathBuf> {
+    let home = env::var_os("HOME").map(PathBuf::from)?;
+    let config_home = env::var_os("XDG_CONFIG_HOME")
+        .filter(|value| Path::new(value).is_absolute())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".config"));
+    if let Ok(contents) = fs::read_to_string(config_home.join("user-dirs.dirs")) {
+        if let Some(dir) = parse_user_dirs(&contents, &home) {
+            return Some(dir);
+        }
+    }
+    Some(home.join("Desktop"))
+}
+
+/// Parses `XDG_DESKTOP_DIR` from the contents of `user-dirs.dirs`.
+fn parse_user_dirs(contents: &str, home: &Path) -> Option<PathBuf> {
+    for line in contents.lines() {
+        let line = line.trim();
+        if line.starts_with('#') {
+            continue;
+        }
+        let Some(value) = line.strip_prefix("XDG_DESKTOP_DIR=") else {
+            continue;
+        };
+        let value = value.trim().trim_matches('"');
+        if let Some(rest) = value.strip_prefix("$HOME") {
+            let rest = rest.trim_start_matches('/');
+            return Some(if rest.is_empty() {
+                home.to_path_buf()
+            } else {
+                home.join(rest)
+            });
+        }
+        if value.starts_with('/') {
+            return Some(PathBuf::from(value));
+        }
+    }
+    None
+}
+
 /// Finds a desktop entry for a Wayland `app_id`: first by file id, then by
 /// `StartupWMClass=`.
 #[must_use]
@@ -439,6 +491,44 @@ mod tests {
         );
         entry.icon = None;
         assert_eq!(exec_args("app %i %f", &entry), vec!["app".to_string()]);
+    }
+
+    #[test]
+    fn parses_user_dirs_desktop_value() {
+        let home = Path::new("/home/user");
+        assert_eq!(
+            parse_user_dirs("XDG_DESKTOP_DIR=\"$HOME/Рабочий стол\"\n", home),
+            Some(PathBuf::from("/home/user/Рабочий стол"))
+        );
+        assert_eq!(
+            parse_user_dirs("# comment\nXDG_DOWNLOAD_DIR=\"$HOME/Downloads\"\n", home),
+            None
+        );
+        assert_eq!(
+            parse_user_dirs("XDG_DESKTOP_DIR=\"/srv/desktop\"\n", home),
+            Some(PathBuf::from("/srv/desktop"))
+        );
+    }
+
+    #[test]
+    fn loads_entry_from_explicit_desktop_file() {
+        let dir = std::env::temp_dir().join(format!("lumen-desktop-entry-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("sample-tool.desktop");
+        fs::write(
+            &path,
+            "[Desktop Entry]\nType=Application\nName=Sample Tool\nExec=sample --flag\n",
+        )
+        .expect("write desktop file");
+        let entry = load_file(&path).expect("entry should load");
+        assert_eq!(entry.id, "sample-tool");
+        assert_eq!(entry.name, "Sample Tool");
+        assert_eq!(entry.exec, "sample --flag");
+
+        fs::write(&path, "[Desktop Entry]\nType=Application\nHidden=true\n").expect("rewrite");
+        assert!(load_file(&path).is_none());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

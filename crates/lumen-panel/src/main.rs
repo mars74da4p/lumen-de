@@ -5,12 +5,9 @@
 //! `${XDG_CONFIG_HOME:-~/.config}/lumen/config.toml` and hot-reloaded.
 
 mod app;
-mod app_icons;
 mod clock;
-mod desktop;
 mod icons;
 mod logo;
-mod pinned;
 mod status;
 mod tasks;
 mod watch;
