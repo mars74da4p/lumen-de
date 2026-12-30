@@ -186,13 +186,14 @@ Wayland-подключением (calloop + `calloop-wayland-source`) и про�
 отдаёт снимки `Vec<TaskInfo>` через `smol::channel`, команды (активация/сворачивание)
 получает через calloop-channel; при недоступном протоколе панель работает без задач.
 Системные виджеты (`lumen-panel/src/status.rs`) устроены так же: три фоновых
-потока (UPower `DisplayDevice` + `PropertiesChanged`; NetworkManager `State` /
+потока (UPower `DisplayDevice`, опрос `IsPresent`/`Percentage`/`State` раз в 2 с; NetworkManager `State` /
 `GetDevices` / тип устройства / сила сигнала Wi-Fi через `AccessPoint`; звук —
 `wpctl get-volume @DEFAULT_AUDIO_SINK@` + `pactl subscribe`) шлют снимки
 `StatusUpdate` в UI через один `smol::channel`; при недоступном сервисе виджет
 скрывается и в лог пишется одна строка `unavailable`. Иконки (`icons.rs`)
-рисуются на canvas 16×16: батарея с заполнением (при `Charging`/`Full` — зелёная
-молния по центру, чуть выходящая за контур), динамик (волны/крест при mute),
+рисуются на canvas 16×16: батарея с заполнением (только при `Charging` — зелёная
+молния по центру, чуть выходящая за контур; на `Full`/`Discharging` её нет),
+динамик (волны/крест при mute),
 Wi-Fi с числом дуг по силе сигнала или Ethernet-монитор. Иконки приложений для
 кнопок задач (`app_icons.rs`) резолвятся по `app_id` → `.desktop` (`Icon=`,
 `StartupWMClass`) → тема иконок (GTK-настройки, `Inherits`, fallback) в SVG или

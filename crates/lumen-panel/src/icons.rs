@@ -102,10 +102,12 @@ impl<Message> canvas::Program<Message> for StatusIcon {
                 if fill_w > 0.0 {
                     frame.fill_rectangle(p(2.9, 5.6), Size::new(fill_w, 4.8 * scale), self.color);
                 }
-                if is_plugged_in(state) {
+                if is_charging(state) {
                     // Green lightning bolt centred on the battery and sticking
-                    // out slightly above and below it. The background-coloured
-                    // outline keeps it readable over the white charge fill.
+                    // out slightly above and below it while the battery is
+                    // actually charging (not when it is full or discharging).
+                    // The background-coloured outline keeps it readable over
+                    // the white charge fill.
                     let bolt = Path::new(|builder| {
                         builder.move_to(p(9.6, 2.2));
                         builder.line_to(p(4.6, 8.6));
@@ -188,9 +190,9 @@ impl<Message> canvas::Program<Message> for StatusIcon {
     }
 }
 
-/// Returns true when the battery is plugged in and charging (or full on AC).
-fn is_plugged_in(state: BatteryState) -> bool {
-    matches!(state, BatteryState::Charging | BatteryState::Full)
+/// Returns true only while the battery is actively charging.
+fn is_charging(state: BatteryState) -> bool {
+    matches!(state, BatteryState::Charging)
 }
 
 /// Generic placeholder used when an application has no theme icon: a small
@@ -279,11 +281,11 @@ mod tests {
     }
 
     #[test]
-    fn plugged_in_states_show_bolt() {
-        assert!(is_plugged_in(BatteryState::Charging));
-        assert!(is_plugged_in(BatteryState::Full));
-        assert!(!is_plugged_in(BatteryState::Discharging));
-        assert!(!is_plugged_in(BatteryState::Unknown));
+    fn only_charging_state_shows_bolt() {
+        assert!(is_charging(BatteryState::Charging));
+        assert!(!is_charging(BatteryState::Full));
+        assert!(!is_charging(BatteryState::Discharging));
+        assert!(!is_charging(BatteryState::Unknown));
     }
 
     #[test]

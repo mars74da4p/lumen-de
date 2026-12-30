@@ -8,6 +8,7 @@ use std::error::Error;
 use std::io::{BufRead, BufReader};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use smol::channel::{Receiver, Sender, unbounded};
 use zbus::blocking::fdo::PropertiesProxy;
@@ -139,11 +140,6 @@ fn battery_loop(tx: Sender<StatusUpdate>) -> Result<(), Box<dyn Error>> {
         "/org/freedesktop/UPower/devices/DisplayDevice",
         "org.freedesktop.UPower.Device",
     )?;
-    let props = PropertiesProxy::builder(&conn)
-        .destination("org.freedesktop.UPower")?
-        .path("/org/freedesktop/UPower/devices/DisplayDevice")?
-        .build()?;
-    let changed = props.receive_properties_changed()?;
 
     let mut last: Option<Option<BatteryInfo>> = None;
     let mut publish = |info: Option<BatteryInfo>| {
@@ -153,17 +149,27 @@ fn battery_loop(tx: Sender<StatusUpdate>) -> Result<(), Box<dyn Error>> {
         }
     };
 
-    publish(read_battery(&device)?);
-    for _event in changed {
+    // UPower's composite DisplayDevice does not reliably emit
+    // PropertiesChanged for every state transition, so re-read it on a short
+    // interval. Three cheap D-Bus property reads every two seconds are
+    // negligible for CPU and keep the charging indicator in sync.
+    let mut reported_error = false;
+    loop {
         match read_battery(&device) {
-            Ok(info) => publish(info),
-            Err(_) => {
+            Ok(info) => {
+                reported_error = false;
+                publish(info);
+            }
+            Err(err) => {
+                if !reported_error {
+                    eprintln!("[lumen-panel] battery unavailable: {err}");
+                    reported_error = true;
+                }
                 publish(None);
-                break;
             }
         }
+        std::thread::sleep(Duration::from_secs(2));
     }
-    Ok(())
 }
 
 fn read_battery(device: &Proxy<'_>) -> zbus::Result<Option<BatteryInfo>> {
