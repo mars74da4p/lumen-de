@@ -191,8 +191,9 @@ Wayland-подключением (calloop + `calloop-wayland-source`) и про�
 `wpctl get-volume @DEFAULT_AUDIO_SINK@` + `pactl subscribe`) шлют снимки
 `StatusUpdate` в UI через один `smol::channel`; при недоступном сервисе виджет
 скрывается и в лог пишется одна строка `unavailable`. Иконки (`icons.rs`)
-рисуются на canvas 16×16: батарея с заполнением (только при `Charging` — зелёная
-молния по центру, чуть выходящая за контур; на `Full`/`Discharging` её нет),
+рисуются на canvas 16×16: батарея с заполнением (при подключённом заряднике —
+`Charging`/`Full` — зелёная молния по центру, чуть выходящая за контур; на
+`Discharging` её нет),
 динамик (волны/крест при mute),
 Wi-Fi с числом дуг по силе сигнала или Ethernet-монитор. Иконки приложений для
 кнопок задач (`app_icons.rs`) резолвятся по `app_id` → `.desktop` (`Icon=`,

@@ -104,10 +104,9 @@ impl<Message> canvas::Program<Message> for StatusIcon {
                 }
                 if is_charging(state) {
                     // Green lightning bolt centred on the battery and sticking
-                    // out slightly above and below it while the battery is
-                    // actually charging (not when it is full or discharging).
-                    // The background-coloured outline keeps it readable over
-                    // the white charge fill.
+                    // out slightly above and below it while the charger is
+                    // connected (charging or full on AC). The background-
+                    // coloured outline keeps it readable over the white fill.
                     let bolt = Path::new(|builder| {
                         builder.move_to(p(9.6, 2.2));
                         builder.line_to(p(4.6, 8.6));
@@ -190,9 +189,10 @@ impl<Message> canvas::Program<Message> for StatusIcon {
     }
 }
 
-/// Returns true only while the battery is actively charging.
+/// Returns true while the charger is connected: actively charging or full on
+/// AC. Discharging (on battery) never shows the bolt.
 fn is_charging(state: BatteryState) -> bool {
-    matches!(state, BatteryState::Charging)
+    matches!(state, BatteryState::Charging | BatteryState::Full)
 }
 
 /// Generic placeholder used when an application has no theme icon: a small
@@ -281,9 +281,9 @@ mod tests {
     }
 
     #[test]
-    fn only_charging_state_shows_bolt() {
+    fn plugged_in_states_show_bolt() {
         assert!(is_charging(BatteryState::Charging));
-        assert!(!is_charging(BatteryState::Full));
+        assert!(is_charging(BatteryState::Full));
         assert!(!is_charging(BatteryState::Discharging));
         assert!(!is_charging(BatteryState::Unknown));
     }
