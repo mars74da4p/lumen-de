@@ -12,7 +12,7 @@ description = "Layer-shell panel for the Lumen desktop shell"
 lumen-common.workspace = true
 lumen-config.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-iced = { version = "0.14", default-features = false, features = ["tiny-skia", "crisp", "canvas", "smol", "wayland"] }
+iced = { version = "0.14", default-features = false, features = ["tiny-skia", "crisp", "canvas", "smol", "wayland", "svg", "image-without-codecs"] }
 iced_layershell = { version = "0.19.1", default-features = false }
 notify = "9"
 signal-hook = "0.3"
@@ -30,3 +30,6 @@ calloop-wayland-source = "0.4"
 # the workspace MSRV (Rust 1.85); newer minor releases require newer rustc.
 zbus = "~5.13"
 libc = "0.2"
+
+# PNG decoding for application icons (Iced image widget without built-in codecs).
+image = { version = "0.25", default-features = false, features = ["png"] }

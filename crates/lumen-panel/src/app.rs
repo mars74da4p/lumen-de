@@ -1,5 +1,6 @@
 //! Panel application state, update logic and view.
 
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
@@ -7,17 +8,18 @@ use std::sync::Once;
 use std::time::Instant;
 
 use chrono::{DateTime, Local};
-use iced::widget::{button, canvas, column, container, text};
+use iced::widget::{button, canvas, column, container, image, svg, text};
 use iced::{
-    Alignment, Background, Border, Color, Element, Length, Shadow, Subscription, Task, Theme,
-    widget,
+    Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Subscription, Task,
+    Theme, widget,
 };
 use iced_layershell::reexport::Anchor;
 use iced_layershell::to_layer_message;
 use lumen_config::{Config, PanelPosition, Rgb};
 
+use crate::app_icons::{self, AppIcon};
 use crate::clock;
-use crate::icons::{ICON_SIZE, IconKind, StatusIcon};
+use crate::icons::{AppPlaceholder, ICON_SIZE, IconKind, StatusIcon};
 use crate::logo::{LumenMark, MARK_SIZE};
 use crate::status::{BatteryInfo, NetworkInfo, StatusHandle, StatusUpdate, VolumeInfo};
 use crate::tasks::{Command as TaskCommand, TaskInfo, TasksHandle};
@@ -67,6 +69,7 @@ pub struct Panel {
     battery: Option<BatteryInfo>,
     network: Option<NetworkInfo>,
     volume: Option<VolumeInfo>,
+    app_icons: HashMap<String, Option<AppIcon>>,
 }
 
 impl Panel {
@@ -92,6 +95,7 @@ impl Panel {
             battery: None,
             network: None,
             volume: None,
+            app_icons: HashMap::new(),
         }
     }
 
@@ -142,6 +146,12 @@ impl Panel {
                 Task::none()
             }
             Message::TasksUpdated(tasks) => {
+                for task in &tasks {
+                    if !self.app_icons.contains_key(&task.app_id) {
+                        let icon = app_icons::resolve(&task.app_id);
+                        self.app_icons.insert(task.app_id.clone(), icon);
+                    }
+                }
                 self.tasks = tasks;
                 Task::none()
             }
@@ -250,9 +260,27 @@ impl Panel {
 
         // Windows 10-like taskbar: flat dark bar with widgets arranged into
         // left, center and right zones from `[panel.widgets]`.
-        let left = self.zone(&panel.widgets.left, foreground, accent, Alignment::Start);
-        let center = self.zone(&panel.widgets.center, foreground, accent, Alignment::Center);
-        let right = self.zone(&panel.widgets.right, foreground, accent, Alignment::End);
+        let left = self.zone(
+            &panel.widgets.left,
+            foreground,
+            accent,
+            background,
+            Alignment::Start,
+        );
+        let center = self.zone(
+            &panel.widgets.center,
+            foreground,
+            accent,
+            background,
+            Alignment::Center,
+        );
+        let right = self.zone(
+            &panel.widgets.right,
+            foreground,
+            accent,
+            background,
+            Alignment::End,
+        );
         let center_slot = container(center)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -279,22 +307,32 @@ impl Panel {
         names: &[String],
         foreground: Color,
         accent: Color,
+        background: Color,
         clock_align: Alignment,
     ) -> iced::widget::Row<'a, Message> {
         let mut row = widget::row![]
             .align_y(Alignment::Center)
             .height(Length::Fill);
+        let mut rendered_workspaces = false;
         for name in names {
             match name.as_str() {
                 "launcher" => row = row.push(start_button(accent, foreground)),
                 "workspaces" => {
                     for (index, workspace) in self.workspaces.iter().enumerate() {
+                        rendered_workspaces = true;
                         row = row.push(workspace_button(workspace, index, foreground, accent));
                     }
                 }
                 "tasks" => {
+                    if rendered_workspaces && !self.tasks.is_empty() {
+                        row = row.push(zone_divider());
+                    }
                     for task in &self.tasks {
-                        row = row.push(task_button(task, foreground, accent));
+                        let icon = self
+                            .app_icons
+                            .get(&task.app_id)
+                            .and_then(|icon| icon.as_ref());
+                        row = row.push(task_button(task, icon, foreground, accent));
                     }
                 }
                 "clock" => row = row.push(self.clock_widget(foreground, clock_align)),
@@ -307,6 +345,7 @@ impl Panel {
                                     strength: network.strength,
                                 },
                                 foreground,
+                                background,
                             ),
                             None,
                             foreground,
@@ -323,6 +362,7 @@ impl Panel {
                                     muted: volume.muted,
                                 },
                                 foreground,
+                                background,
                             ),
                             label,
                             foreground,
@@ -338,6 +378,7 @@ impl Panel {
                                     state: battery.state,
                                 },
                                 foreground,
+                                background,
                             ),
                             Some(format!("{}%", battery.percent)),
                             foreground,
@@ -396,8 +437,9 @@ impl Panel {
 }
 
 /// Width of a task button in the panel, in logical pixels.
-const TASK_BUTTON_WIDTH: f32 = 180.0;
-const TASK_LABEL_MAX_CHARS: usize = 22;
+const TASK_BUTTON_WIDTH: f32 = 200.0;
+const TASK_LABEL_MAX_CHARS: usize = 20;
+const TASK_ICON_SIZE: f32 = 16.0;
 const WORKSPACE_BUTTON_WIDTH: f32 = 28.0;
 const WORKSPACE_LABEL_MAX_CHARS: usize = 3;
 
@@ -571,27 +613,39 @@ fn workspace_button(
                 .size(12)
                 .color(label_color)
         )
+        .width(Length::Fill)
         .height(Length::Fill)
+        .align_x(Alignment::Center)
         .align_y(Alignment::Center),
         container(widget::space::horizontal())
             .height(2)
             .width(Length::Fill)
             .style(move |_theme: &Theme| container::Style {
-                background: active.then_some(Background::Color(accent)),
+                background: active.then_some(Background::Color(foreground)),
                 ..container::Style::default()
             }),
-    ];
+    ]
+    .width(Length::Fill)
+    .padding(Padding {
+        top: 2.0,
+        ..Padding::default()
+    });
     let id = workspace.id;
     button(content)
         .width(Length::Fixed(WORKSPACE_BUTTON_WIDTH))
         .height(Length::Fill)
         .padding([0, 0])
         .on_press(Message::ActivateWorkspace(id))
-        .style(bar_button_style(active, foreground))
+        .style(bar_button_style(false, foreground))
         .into()
 }
 
-fn task_button(task: &TaskInfo, foreground: Color, accent: Color) -> Element<'static, Message> {
+fn task_button(
+    task: &TaskInfo,
+    icon: Option<&AppIcon>,
+    foreground: Color,
+    accent: Color,
+) -> Element<'static, Message> {
     let active = task.active && !task.minimized;
     let label_color = if task.minimized && !active {
         Color {
@@ -602,9 +656,16 @@ fn task_button(task: &TaskInfo, foreground: Color, accent: Color) -> Element<'st
         foreground
     };
     let content = column![
-        container(text(task_label(task)).size(12).color(label_color))
-            .height(Length::Fill)
-            .align_y(Alignment::Center),
+        container(
+            widget::row![
+                app_icon_element(icon, foreground),
+                text(task_label(task)).size(12).color(label_color),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+        )
+        .height(Length::Fill)
+        .align_y(Alignment::Center),
         container(widget::space::horizontal())
             .height(2)
             .width(Length::Fill)
@@ -623,6 +684,42 @@ fn task_button(task: &TaskInfo, foreground: Color, accent: Color) -> Element<'st
         .into()
 }
 
+fn app_icon_element(icon: Option<&AppIcon>, foreground: Color) -> Element<'static, Message> {
+    match icon {
+        Some(AppIcon::Svg(path)) => svg(svg::Handle::from_path(path))
+            .width(Length::Fixed(TASK_ICON_SIZE))
+            .height(Length::Fixed(TASK_ICON_SIZE))
+            .into(),
+        Some(AppIcon::Png(path)) => image(image::Handle::from_path(path))
+            .width(Length::Fixed(TASK_ICON_SIZE))
+            .height(Length::Fixed(TASK_ICON_SIZE))
+            .content_fit(iced::ContentFit::Contain)
+            .into(),
+        None => canvas(AppPlaceholder::new(foreground))
+            .width(Length::Fixed(TASK_ICON_SIZE))
+            .height(Length::Fixed(TASK_ICON_SIZE))
+            .into(),
+    }
+}
+
+/// Thin vertical rule separating the workspace pager from task buttons.
+fn zone_divider() -> Element<'static, Message> {
+    widget::row![
+        widget::space::horizontal().width(8),
+        container(widget::space::horizontal())
+            .width(1)
+            .height(18)
+            .style(|_theme: &Theme| container::Style {
+                background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.18))),
+                ..container::Style::default()
+            }),
+        widget::space::horizontal().width(8),
+    ]
+    .align_y(Alignment::Center)
+    .height(Length::Fill)
+    .into()
+}
+
 fn status_pill<'a>(
     icon: Element<'a, Message>,
     label: Option<String>,
@@ -639,8 +736,8 @@ fn status_pill<'a>(
         .into()
 }
 
-fn status_icon(kind: IconKind, color: Color) -> Element<'static, Message> {
-    canvas(StatusIcon::new(kind, color))
+fn status_icon(kind: IconKind, color: Color, background: Color) -> Element<'static, Message> {
+    canvas(StatusIcon::new(kind, color, background))
         .width(Length::Fixed(ICON_SIZE))
         .height(Length::Fixed(ICON_SIZE))
         .into()

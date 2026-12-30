@@ -1,6 +1,6 @@
 # Статус проекта
 
-Последнее обновление: 2026-12-29.
+Последнее обновление: 2026-12-30.
 
 ## Кратко
 
@@ -9,7 +9,7 @@
 | Phase 0 — Bootstrap | завершена |
 | Phase 1 — Panel POC | завершена: POC, multi-output, fractional scale, 30-мин soak пройден |
 | Phase 2 — Window ops | в работе: задачи, столы, батарея, звук, сеть и зоны виджетов готовы |
-| Workspace | 9 крейтов собираются, 38 тестов проходят |
+| Workspace | 9 крейтов собираются, 42 теста проходят |
 | CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), статус — во вкладке Actions |
 | Публичный репозиторий | https://github.com/mars74da4p/lumen-de |
 
@@ -17,10 +17,10 @@
 
 - `cargo fmt --all -- --check` — без замечаний.
 - `cargo clippy --workspace --all-targets -- -D warnings` — без предупреждений.
-- `cargo test --workspace` — 38 тестов: `lumen-common` (3), `lumen-config` (6),
-  `lumen-panel` (23), `lumen-session` (6).
+- `cargo test --workspace` — 42 теста: `lumen-common` (3), `lumen-config` (6),
+  `lumen-panel` (27), `lumen-session` (6).
 - `cargo build --release --workspace` — собирается; release-бинарники:
-  `lumen-panel` ≈ 5.2 МБ (с `zbus`), `lumen-session` ≈ 436 КБ, `lumen-ctl` ≈ 298 КБ,
+  `lumen-panel` ≈ 6.6 МБ (с `zbus` и иконками SVG/PNG), `lumen-session` ≈ 436 КБ, `lumen-ctl` ≈ 298 КБ,
   заглушки ≈ 279 КБ.
 - `lumen-ctl doctor` печатает отчёт об окружении, бинарниках и конфигах.
 - Конфиги `configs/labwc/*.xml` и `configs/lumen/config.toml` проходят парсинг;
@@ -39,14 +39,22 @@
   убирает кнопку; виртуальный указатель (`wlr-virtual-pointer`) кликом сворачивает
   активную задачу и разворачивает её обратно; клик по «Пуск» запускает
   `lumen-launcher` (заглушка) без зомби-процессов.
+- Иконки приложений в задачах: `app_icons.rs` находит `.desktop` по `app_id`
+  (также по `StartupWMClass`), берёт `Icon=` и ищет SVG/PNG в теме иконок
+  (`Papirus-Dark` из GTK-настроек, `Inherits`, fallback по XDG-каталогам);
+  в кнопке задачи 16 px иконка + подпись, при отсутствии иконки — контур окна.
+- Рабочие столы отделены от задач вертикальным разделителем 1×18 px; активный
+  стол подчёркнут белой полосой 2 px, цифра выровнена по центру ячейки, фон
+  подсвечивается только при наведении.
 - Рабочие столы `ext-workspace-v1` проверены в headless labwc с 4 столами
   (`configs/labwc/rc.xml`): панель показывает кнопки 1–4, активный стол
-  подсвечен и подчёркнут, клик переключает стол (активность подтверждена
+  подчёркнут белой полосой, клик переключает стол (активность подтверждена
   отдельным клиентом `ext-workspace-v1`).
 - Системные виджеты проверены в headless labwc с реальными сервисами: UPower
   (`DisplayDevice`: 97%, charging), NetworkManager (Wi-Fi, сила сигнала) и
   PipeWire (`wpctl`, 43%, обновления через `pactl subscribe`) — в трее справа
-  видны иконки Wi-Fi, громкости с процентом и батареи с процентом. Зоны
+  видны иконки Wi-Fi, громкости с процентом и батареи с процентом; при зарядке
+  на батарее зелёная молния по центру, чуть выходящая за контур. Зоны
   `[panel.widgets]` работают: по умолчанию часы справа (Win10-вид), hot reload
   с `center = ["clock"]` переносит часы в центр, порядок виджетов берётся из
   конфига, неизвестные имена пропускаются.
@@ -71,6 +79,11 @@
 RSS ≈ 9.6 МБ (VmHWM 12.8 МБ), idle ≈ 0% CPU; release `lumen-panel` ≈ 5.2 МБ
 (рост из-за `zbus`).
 
+Замеры после добавления иконок приложений и зелёной молнии (2026-12-30,
+release в реальной labwc-сессии): RSS ≈ 12.7 МБ, release `lumen-panel` ≈ 6.6 МБ
+(добавлены `svg`/`image-without-codecs` и `image` с PNG для иконок приложений);
+тесты — 42.
+
 ## Текущее состояние компонентов
 
 | Компонент | Состояние |
@@ -78,7 +91,7 @@ RSS ≈ 9.6 МБ (VmHWM 12.8 МБ), idle ≈ 0% CPU; release `lumen-panel` ≈ 5
 | `lumen-common` | XDG-пути (`LumenPaths`), включая `state_home`/`state_dir`/`session_log()`, константы, `banner()`, хелперы |
 | `lumen-config` | `Config`, `PanelConfig`, `PanelPosition`, `WidgetsConfig`, `ClockConfig`, `Rgb`; загрузка TOML с лимитом 256 КиБ, ошибки без паник |
 | `lumen-ctl` | `doctor`, `version`, `help`; вывод в стиле `[ok]` / `[--]` / `[!!]` |
-| `lumen-panel` | layer-shell панель в стиле Windows 10 (знак Lumen, часы/дата, задачи, рабочие столы, сеть/звук/батарея, зоны `[panel.widgets]`), панель на каждом выходе (`daemon` + `StartMode::AllScreens`), fractional scale, `--config`/`--check-config`, inotify hot reload + `SIGUSR1`, `lumen-launcher` по клику с reaper-потоком, задачи `wlr-foreign-toplevel-management` (клик — активация/сворачивание), столы `ext-workspace-v1` (клик — переключение), статус через UPower/NetworkManager/PipeWire (`zbus`, `wpctl`/`pactl`) |
+| `lumen-panel` | layer-shell панель в стиле Windows 10 (знак Lumen, часы/дата, задачи с иконками приложений, рабочие столы, сеть/звук/батарея с зелёной молнией при зарядке, зоны `[panel.widgets]`), панель на каждом выходе (`daemon` + `StartMode::AllScreens`), fractional scale, `--config`/`--check-config`, inotify hot reload + `SIGUSR1`, `lumen-launcher` по клику с reaper-потоком, задачи `wlr-foreign-toplevel-management` (клик — активация/сворачивание), столы `ext-workspace-v1` (клик — переключение), статус через UPower/NetworkManager/PipeWire (`zbus`, `wpctl`/`pactl`) |
 | `lumen-launcher` | заглушка, Phase 3 |
 | `lumen-notifyd` | заглушка, Phase 4 |
 | `lumen-osd` | заглушка, Phase 4 |
@@ -89,10 +102,11 @@ RSS ≈ 9.6 МБ (VmHWM 12.8 МБ), idle ≈ 0% CPU; release `lumen-panel` ≈ 5
 
 - Дистрибутив: Arch Linux.
 - `labwc 0.20.3` установлен (собраны `+xwayland`, `+nls`, `+rsvg`, `+libsfdo`, wlroots 0.20.3).
-- Сейчас пользователь работает в labwc-сессии (LXQt + labwc, XDG_CURRENT_DESKTOP=LXQt:labwc:wlroots);
-  тесты панели проводились во **вложенном** labwc на X11-бэкенде с изолированными
-  `XDG_RUNTIME_DIR`/`XDG_CONFIG_HOME`/`XDG_STATE_HOME`, реальная сессия и `~/.config/labwc`
-  не менялись.
+- Сейчас пользователь работает в чистой сессии labwc (`labwc` без LXQt);
+  тесты панели проводились во **вложенном/headless** labwc с изолированными
+  `XDG_RUNTIME_DIR`/`XDG_CONFIG_HOME`/`XDG_STATE_HOME`; по просьбе пользователя
+  панель также запускалась в его сессии (`/tmp/opencode/lumen-live/config.toml`)
+  и проверялась по скриншоту `grim`. Конфиги `~/.config/labwc` не менялись.
 - В `~/.config/labwc/` уже есть пользовательские конфиги (`rc.xml`, `menu.xml`,
   `autostart`, `environment`, `themerc`, `themerc-override`) — их не трогали.
 - `~/.config/lumen/` пока не создавался; `scripts/install-session.sh` не запускался
@@ -101,7 +115,8 @@ RSS ≈ 9.6 МБ (VmHWM 12.8 МБ), idle ≈ 0% CPU; release `lumen-panel` ≈ 5
 ## Следующие шаги
 
 1. Phase 2 (опционально): MPRIS-индикатор; затем Phase 3 — лаунчер
-   (`lumen-launcher`: .desktop, fuzzy-поиск, иконки, запуск).
+   (`lumen-launcher`: .desktop, fuzzy-поиск, иконки, запуск; резолвер иконок
+   можно переиспользовать из `lumen-panel/src/app_icons.rs`).
 2. Phase 4: `lumen-notifyd` (`org.freedesktop.Notifications`) и `lumen-osd`.
 3. `lumen-session`: добавить остальные компоненты (notifyd и т.д.) по мере их готовности,
    D-Bus activation и systemd units — в Phase 6.
@@ -316,11 +331,35 @@ RSS ≈ 9.6 МБ (VmHWM 12.8 МБ), idle ≈ 0% CPU; release `lumen-panel` ≈ 5
 - CPU: 35 тиков (utime+stime) за 1803 с ≈ 0.02% одного ядра.
 - Итог: Phase 1 закрыта; soak-чекбоксы отмечены в `ROADMAP.md`/`GUIDE.txt`/`README.md`.
 
+### 2026-12-30 — иконки приложений, разделитель, молния батареи и воркспейсы
+
+- Добавлен `crates/lumen-panel/src/app_icons.rs`: резолвер иконок задач по
+  `app_id` → `.desktop` (`Icon=`, `StartupWMClass`) → тема иконок (`Papirus-Dark`
+  из `~/.config/gtk-3.0/settings.ini`, `Inherits`, fallback), SVG и PNG; пути
+  кэшируются в `Panel.app_icons`. В `Cargo.toml` добавлены `iced` features
+  `svg` и `image-without-codecs`, зависимость `image 0.25` (только PNG).
+- Кнопка задачи: 200 px, иконка 16 px + подпись до 20 символов с `…`; если иконка
+  не найдена — canvas-заглушка `AppPlaceholder` (контур окна).
+- Рабочие столы отделены от задач вертикальной чертой 1×18 px (alpha 0.18);
+  кнопка стола больше не имеет постоянной подложки — фон только при наведении,
+  активный стол подчёркнут белой полосой 2 px, цифра выровнена по центру ячейки.
+- Батарея при `Charging`/`Full` показывает зелёную молнию по центру, чуть
+  выходящую за контур, с тёмным контуром для читаемости поверх белой заливки;
+  `StatusIcon` получает цвет фона панели, добавлен тест `is_plugged_in`.
+- Проверено в реальной сессии labwc по скриншотам `grim` (панель запускалась с
+  `/tmp/opencode/lumen-live/config.toml`): видны иконка qterminal в задаче,
+  разделитель, белая полоса под активным столом «1» по центру ячейки, зелёная
+  молния на батарее 100% (UPower `Full`, питание подключено). Лог —
+  `/tmp/opencode/lumen-live/panel.log`.
+- Тесты: 42 (3 + 6 + 27 + 6); `./scripts/check.sh` зелёный; release
+  `lumen-panel` ≈ 6.6 МБ, RSS в живой сессии ≈ 12.7 МБ.
+- Обновлены `ROADMAP.md`, `docs/ARCHITECTURE.md`, `README.md`, `GUIDE.txt`.
+
 ## Как продолжать работу
 
 1. Прочитать `README.md`, `ROADMAP.md`, `docs/ARCHITECTURE.md`, этот файл.
-2. Взять первую незакрытую задачу из `ROADMAP.md` (сейчас — MPRIS (опционально) или Phase 3, лаунчер
-   и продолжить Phase 2: рабочие столы, батарея, звук, сеть, зоны виджетов).
+2. Взять первую незакрытую задачу из `ROADMAP.md` (сейчас — MPRIS (опционально)
+   или Phase 3, лаунчер).
 3. После изменений прогнать `./scripts/check.sh` и `cargo run -p lumen-ctl -- doctor`.
 4. Обновить чекбоксы в `ROADMAP.md` и запись в журнале этого файла.
 5. Закоммитить изменения в стиле Conventional Commits и запушить в `main`

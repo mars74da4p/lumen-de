@@ -9,6 +9,14 @@ use crate::status::{BatteryState, NetworkKind};
 /// Design grid size and rendered size of status icons, in logical pixels.
 pub const ICON_SIZE: f32 = 16.0;
 
+/// Colour of the charging bolt on the battery icon.
+const CHARGING_GREEN: Color = Color {
+    r: 0.13,
+    g: 0.77,
+    b: 0.37,
+    a: 1.0,
+};
+
 /// Kind of icon to draw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IconKind {
@@ -38,13 +46,19 @@ pub enum IconKind {
 pub struct StatusIcon {
     kind: IconKind,
     color: Color,
+    background: Color,
 }
 
 impl StatusIcon {
-    /// Creates an icon of `kind` drawn with `color`.
+    /// Creates an icon of `kind` drawn with `color`; `background` is used for
+    /// the outline around the green charging bolt on the battery.
     #[must_use]
-    pub const fn new(kind: IconKind, color: Color) -> Self {
-        Self { kind, color }
+    pub const fn new(kind: IconKind, color: Color, background: Color) -> Self {
+        Self {
+            kind,
+            color,
+            background,
+        }
     }
 }
 
@@ -77,7 +91,6 @@ impl<Message> canvas::Program<Message> for StatusIcon {
 
         match self.kind {
             IconKind::Battery { percent, state } => {
-                let _ = state;
                 let body = Path::rectangle(p(1.8, 4.5), Size::new(11.2 * scale, 7.0 * scale));
                 frame.stroke(&body, stroke);
                 frame.fill_rectangle(
@@ -88,6 +101,29 @@ impl<Message> canvas::Program<Message> for StatusIcon {
                 let fill_w = battery_fill_width(percent) * scale;
                 if fill_w > 0.0 {
                     frame.fill_rectangle(p(2.9, 5.6), Size::new(fill_w, 4.8 * scale), self.color);
+                }
+                if is_plugged_in(state) {
+                    // Green lightning bolt centred on the battery and sticking
+                    // out slightly above and below it. The background-coloured
+                    // outline keeps it readable over the white charge fill.
+                    let bolt = Path::new(|builder| {
+                        builder.move_to(p(9.6, 2.2));
+                        builder.line_to(p(4.6, 8.6));
+                        builder.line_to(p(8.3, 8.6));
+                        builder.line_to(p(7.9, 13.8));
+                        builder.line_to(p(12.2, 7.2));
+                        builder.line_to(p(8.5, 7.2));
+                        builder.close();
+                    });
+                    let bolt_outline = Stroke {
+                        width: 1.1 * scale,
+                        style: self.background.into(),
+                        line_cap: LineCap::Round,
+                        line_join: LineJoin::Round,
+                        ..Stroke::default()
+                    };
+                    frame.stroke(&bolt, bolt_outline);
+                    frame.fill(&bolt, CHARGING_GREEN);
                 }
             }
             IconKind::Volume { muted } => {
@@ -152,6 +188,73 @@ impl<Message> canvas::Program<Message> for StatusIcon {
     }
 }
 
+/// Returns true when the battery is plugged in and charging (or full on AC).
+fn is_plugged_in(state: BatteryState) -> bool {
+    matches!(state, BatteryState::Charging | BatteryState::Full)
+}
+
+/// Generic placeholder used when an application has no theme icon: a small
+/// rounded window outline in the foreground colour.
+#[derive(Debug, Clone, Copy)]
+pub struct AppPlaceholder {
+    color: Color,
+}
+
+impl AppPlaceholder {
+    /// Creates a placeholder drawn with `color`.
+    #[must_use]
+    pub const fn new(color: Color) -> Self {
+        Self { color }
+    }
+}
+
+impl<Message> canvas::Program<Message> for AppPlaceholder {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let size = bounds.width.min(bounds.height);
+        if size <= 0.0 {
+            return Vec::new();
+        }
+        let scale = size / ICON_SIZE;
+        let offset = Point::new((bounds.width - size) / 2.0, (bounds.height - size) / 2.0);
+        let p = |x: f32, y: f32| Point::new(offset.x + x * scale, offset.y + y * scale);
+        let mut frame = Frame::new(renderer, bounds.size());
+        let window = Path::new(|builder| {
+            builder.rounded_rectangle(
+                p(2.2, 2.6),
+                Size::new(11.6 * scale, 10.8 * scale),
+                (2.4 * scale).into(),
+            );
+        });
+        let stroke = Stroke {
+            width: 1.3 * scale,
+            style: self.color.into(),
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Stroke::default()
+        };
+        frame.stroke(&window, stroke);
+        let bar = Path::line(p(2.6, 6.2), p(13.4, 6.2));
+        frame.stroke(
+            &bar,
+            Stroke {
+                width: 1.0 * scale,
+                style: self.color.into(),
+                ..Stroke::default()
+            },
+        );
+        vec![frame.into_geometry()]
+    }
+}
+
 fn battery_fill_width(percent: u8) -> f32 {
     9.2 * f32::from(percent.min(100)) / 100.0
 }
@@ -173,6 +276,14 @@ mod tests {
         assert!((battery_fill_width(100) - 9.2).abs() < f32::EPSILON);
         assert!((battery_fill_width(50) - 4.6).abs() < 1e-4);
         assert!((battery_fill_width(250) - 9.2).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn plugged_in_states_show_bolt() {
+        assert!(is_plugged_in(BatteryState::Charging));
+        assert!(is_plugged_in(BatteryState::Full));
+        assert!(!is_plugged_in(BatteryState::Discharging));
+        assert!(!is_plugged_in(BatteryState::Unknown));
     }
 
     #[test]

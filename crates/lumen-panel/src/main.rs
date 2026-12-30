@@ -5,6 +5,7 @@
 //! `${XDG_CONFIG_HOME:-~/.config}/lumen/config.toml` and hot-reloaded.
 
 mod app;
+mod app_icons;
 mod clock;
 mod icons;
 mod logo;
