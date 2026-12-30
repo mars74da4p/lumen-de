@@ -56,7 +56,7 @@
 | `lumen-session` | bin | 1–2, 6 | запуск компонентов (панель, обои, иконки рабочего стола), независимый restart с backoff, env, логи, позже D-Bus activation | Wayland env, D-Bus |
 | `lumen-panel` | bin | 1–2, 5 | панель в стиле Windows 10: «Пуск», часы/дата, задачи (foreign-toplevel), закреплённые приложения (hot reload `pinned.toml`), рабочие столы (ext-workspace), батарея/звук/сеть (UPower, NM, PipeWire), зоны виджетов, hot reload; позже трей | layer-shell на каждом выходе, inotify, `SIGUSR1`, `wlr-foreign-toplevel-management`, `ext-workspace-v1`, XDG `.desktop`, `pinned.toml`, SNI, UPower, NM, PipeWire |
 | `lumen-wallpaper` | bin | 2 | обои на `Layer::Background` каждого выхода: PNG/JPEG (fill/fit/stretch) или цвет, hot reload + `SIGUSR1`, click-through | layer-shell `Background`, Iced, inotify |
-| `lumen-desktop` | bin | 2 | иконки `.desktop` из каталога рабочего стола: сетка, двойной клик — запуск, перетаскивание на панель — закрепление в `pinned.toml`, ghost-иконка, прозрачный ARGB8888-слой, input region только под иконками | layer-shell `Bottom`, `wl_shm` ARGB8888, `layershellev`, tiny-skia, resvg/usvg, cosmic-text |
+| `lumen-desktop` | bin | 2 | иконки `.desktop` из каталога рабочего стола: колоночная сетка, голубой hover/выделение, двойной клик — запуск, drag по сетке с `desktop.toml`, drag на панель — закрепление в `pinned.toml`, резинка выделения, собственные меню рабочего стола и иконок, прозрачный ARGB8888-слой | layer-shell `Bottom`, `wl_shm` ARGB8888, `layershellev`, tiny-skia, resvg/usvg, cosmic-text, serde/toml |
 | `lumen-launcher` | bin | 3 | запуск `.desktop`, поиск, иконки | layer-shell overlay + keyboard-exclusive, XDG dirs |
 | `lumen-notifyd` | bin | 4 | уведомления, история, DND | `org.freedesktop.Notifications`, layer-shell overlay |
 | `lumen-osd` | bin | 4 | OSD громкость/яркость | layer-shell overlay + D-Bus/CLI триггеры |
@@ -141,6 +141,7 @@
 | Логи | `~/.local/state/lumen/` | `lumen-session` |
 | Обои | секция `[wallpaper]` в `config.toml` (`image`, `color`, `mode`) | `lumen-wallpaper` |
 | Закреплённые приложения | `pinned.toml` рядом с активным `config.toml` | `lumen-panel`, `lumen-desktop` (`lumen-apps`) |
+| Позиции иконок рабочего стола | `desktop.toml` рядом с активным `config.toml` | `lumen-desktop` |
 | Каталог рабочего стола | `XDG_DESKTOP_DIR` из `user-dirs.dirs` (fallback `~/Desktop`) | `lumen-desktop` (`lumen-apps`) |
 | Иконки | системная тема иконок (XDG icon theme) | freedesktop |
 
@@ -208,18 +209,32 @@ renderer), executor `smol`, фичи `iced`: `tiny-skia`, `crisp`, `smol`, `wayl
 `layershellev 0.19.1` (`WindowState::new("lumen-desktop")`, `Layer::Bottom`,
 `with_size((0, 0))`, `exclusive_zone(-1)`, `KeyboardInteractivity::None`) и сам
 пишет пиксели в ARGB8888 `wl_shm`-буфер через `RequestBuffer`/`ReturnData::WlBuffer`.
-Рендер: `tiny-skia` (фон ячеек, ghost, скругления), `resvg`/`usvg` (SVG-иконки),
-`image` (PNG-иконки) и `cosmic-text` (подписи с обрезкой до 24 символов и тенью).
-Input region выставляется через `wl_compositor.create_region` только на
-прямоугольники ячеек иконок, поэтому клики и правый клик по пустому рабочему столу
-доходят до labwc (корневое меню). Двойной клик (`< 400 мс`) запускает приложение
-через `lumen-apps::desktop::launch`; перетаскивание (порог 8 px) рисует ghost и
-при отпускании над полосой панели (`panel.position`/`height`/`margin` + 6 px)
-записывает `PinnedApp` в `pinned.toml` через `PinnedStore` (дубликаты не
-добавляются). Панель следит за `pinned.toml` через `notify` (`PinnedChanged`) и
-подхватывает закрепление без перезапуска. Hot reload рабочего стола: watcher
-конфига и каталога + `SIGUSR1`; кэшируются иконки и подписи по масштабу
-(целочисленный `buffer_scale` 1×/2×/3×).
+Рендер: `tiny-skia` (hover/выделение, резинка, ghost, меню, скругления),
+`resvg`/`usvg` (SVG-иконки), `image` (PNG-иконки) и `cosmic-text` (подписи с
+обрезкой до 24 символов и тенью, пункты меню). Иконки в покое рисуются без
+рамки и подложки; при наведении — голубая заливка и светло-голубая рамка, у
+выделенных — более плотная заливка и яркая рамка. Input region — вся поверхность
+слоя: клики по пустому рабочему столу не уходят в labwc. ЛКМ по пустому месту
+запускает резинку выделения (порог 4 px), пересечённые иконки выделяются;
+Ctrl+клик добавляет/убирает иконку (если композитор доставляет модификаторы).
+ПКМ открывает собственное меню в ARGB-буфере: для рабочего стола — «Обновить»,
+«Упорядочить значки», разделитель, «Открыть терминал»; для иконки — «Открыть»
+(жирным), «Закрепить на панели задач» / «Открепить от панели задач» (по
+состоянию `pinned.toml`), «Открыть расположение». Меню светлое (`#f3f3f3`),
+с рамкой, тенью, hover `#99d1ff` и разделителями; закрывается выбором пункта,
+кликом вне или повторным ПКМ. Позиции иконок хранятся в `desktop.toml` рядом с
+активным `config.toml` (`[[icon]] desktop_id/column/row`, атомарная запись);
+сетка колоночная, новые иконки занимают первую свободную ячейку, дубликаты и
+выходы за пределы экрана разрешаются в ближайшую свободную. Двойной клик
+(`< 400 мс`) запускает приложение через `lumen-apps::desktop::launch`;
+перетаскивание (порог 8 px) переносит одну или группу выделенных иконок с
+привязкой к сетке и вытеснением занятой ячейки, а при отпускании над полосой
+панели (`panel.position`/`height`/`margin` + 6 px) записывает `PinnedApp` в
+`pinned.toml` через `PinnedStore` (дубликаты не добавляются). Панель следит за
+`pinned.toml` через `notify` (`PinnedChanged`) и подхватывает закрепление без
+перезапуска. Hot reload рабочего стола: watcher конфига и каталога (позиции
+перечитываются из `desktop.toml`) + `SIGUSR1`; кэшируются иконки, подписи и
+тексты меню по масштабу (целочисленный `buffer_scale` 1×/2×/3×).
 
 Панель запускается через `iced_layershell::daemon` + `StartMode::AllScreens`: на каждый
 выход создаётся своя layer-surface, `Message` размечен `#[to_layer_message(multi)]`,

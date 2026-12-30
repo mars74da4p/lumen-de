@@ -1762,8 +1762,10 @@ dependencies = [
  "lumen-config",
  "notify",
  "resvg",
+ "serde",
  "signal-hook",
  "tiny-skia",
+ "toml",
  "wayland-client",
 ]
 

@@ -41,8 +41,12 @@ wlroots, layer-shell, XWayland, темы и управление окнами. L
 - **обои** (`lumen-wallpaper`) — собственный слой `Layer::Background`: PNG/JPEG
   (fill/fit/stretch) или цвет, на каждом выходе, hot reload и click-through;
 - **рабочий стол** (`lumen-desktop`) — иконки `.desktop` из `~/Desktop`
-  (XDG `user-dirs.dirs`) на прозрачном `Layer::Bottom`: двойной клик запускает
-  приложение, перетаскивание иконки на панель закрепляет его в `pinned.toml`;
+  (XDG `user-dirs.dirs`) на прозрачном `Layer::Bottom` в духе Windows 10: без
+  постоянной рамки, голубой hover и выделение, двойной клик запускает
+  приложение, перетаскивание перемещает иконки (и группы) по сетке с
+  сохранением позиций в `desktop.toml`, перетаскивание на панель закрепляет
+  приложение в `pinned.toml`; резинка выделения по ЛКМ и собственные контекстные
+  меню рабочего стола и иконок;
 - **лаунчер** (`lumen-launcher`) — `.desktop`-приложения, fuzzy-поиск, иконки;
 - **уведомления** (`lumen-notifyd`) — `org.freedesktop.Notifications`, история, DND;
 - **OSD** (`lumen-osd`) — громкость и яркость;
@@ -65,7 +69,7 @@ wlroots, layer-shell, XWayland, темы и управление окнами. L
 | `themes/Lumen` | готово | тема labwc в палитре Catppuccin Mocha |
 | `lumen-panel` | POC + задачи, столы и закрепление | layer-shell панель в стиле Windows 10: «Пуск», рабочие столы, задачи активного стола (foreign-toplevel) с иконками приложений и контекстным меню, закреплённые приложения (`pinned.toml`, без дублей окон, hot reload), сеть/звук/батарея, часы/дата, мульти-выход, fractional scale, hot reload |
 | `lumen-wallpaper` | готово | обои на `Layer::Background` каждого выхода: PNG/JPEG или цвет, fill/fit/stretch, hot reload, `SIGUSR1`, click-through |
-| `lumen-desktop` | готово | иконки `.desktop` из каталога рабочего стола на прозрачном `Layer::Bottom`: двойной клик — запуск, drag на панель — закрепление, ghost-иконка, hot reload, `SIGUSR1` |
+| `lumen-desktop` | готово | иконки `.desktop` из каталога рабочего стола на прозрачном `Layer::Bottom`: голубой hover/выделение, двойной клик — запуск, drag по сетке с `desktop.toml`, drag на панель — закрепление, резинка выделения, собственные меню рабочего стола и иконок, hot reload, `SIGUSR1` |
 | `lumen-session` | v0 | супервизор панели, обоев и рабочего стола: лог, независимый перезапуск с backoff, SIGTERM/SIGINT |
 | `lumen-launcher` | заглушка | Phase 3 |
 | `lumen-notifyd` | заглушка | Phase 4 |
