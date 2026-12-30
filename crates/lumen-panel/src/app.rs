@@ -451,7 +451,7 @@ const TASK_BUTTON_WIDTH: f32 = 200.0;
 const TASK_LABEL_MAX_CHARS: usize = 20;
 const TASK_ICON_SIZE: f32 = 16.0;
 /// Width of the show-desktop strip at the far right of the panel.
-const SHOW_DESKTOP_WIDTH: f32 = 24.0;
+const SHOW_DESKTOP_WIDTH: f32 = 12.0;
 const WORKSPACE_BUTTON_WIDTH: f32 = 28.0;
 const WORKSPACE_LABEL_MAX_CHARS: usize = 3;
 /// Fixed width of the battery percentage slot (fits `100%`), so the tray
@@ -609,13 +609,19 @@ fn bar_button_style(
 }
 
 fn show_desktop_button(accent: Color, foreground: Color) -> Element<'static, Message> {
-    // Same colour as the Lumen mark (`accent`) so the "Show desktop" strip
-    // at the far right edge stands out against the dark panel.
-    let lighten = move |amount: f32| Color {
-        r: (accent.r + amount).min(1.0),
-        g: (accent.g + amount).min(1.0),
-        b: (accent.b + amount).min(1.0),
+    // Slightly darkened Lumen accent so the "Show desktop" strip stays visible
+    // against the dark panel without being too bright.
+    let strip = Color {
+        r: accent.r * 0.85,
+        g: accent.g * 0.85,
+        b: accent.b * 0.85,
         a: accent.a,
+    };
+    let lighten = move |amount: f32| Color {
+        r: (strip.r + amount).min(1.0),
+        g: (strip.g + amount).min(1.0),
+        b: (strip.b + amount).min(1.0),
+        a: strip.a,
     };
     button(widget::space::horizontal())
         .width(Length::Fixed(SHOW_DESKTOP_WIDTH))
@@ -624,9 +630,9 @@ fn show_desktop_button(accent: Color, foreground: Color) -> Element<'static, Mes
         .on_press(Message::ToggleShowDesktop)
         .style(move |_theme: &Theme, status| button::Style {
             background: Some(Background::Color(match status {
-                button::Status::Hovered => lighten(0.08),
-                button::Status::Pressed => lighten(0.15),
-                button::Status::Active | button::Status::Disabled => accent,
+                button::Status::Hovered => lighten(0.06),
+                button::Status::Pressed => lighten(0.12),
+                button::Status::Active | button::Status::Disabled => strip,
             })),
             text_color: foreground,
             border: Border {
