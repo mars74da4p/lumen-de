@@ -27,6 +27,7 @@ use crate::icons::{
     AppPlaceholder, ICON_SIZE, IconKind, MENU_ICON_SIZE, MenuIcon, MenuIconKind, StatusIcon,
 };
 use crate::logo::{LumenMark, MARK_SIZE};
+use crate::mpris::{self, MediaInfo, MprisHandle};
 use crate::status::{BatteryInfo, NetworkInfo, StatusHandle, StatusUpdate, VolumeInfo};
 use crate::tasks::{Command as TaskCommand, TaskInfo, TasksHandle};
 use crate::watch;
@@ -106,6 +107,10 @@ pub enum Message {
     ToggleShowDesktop,
     /// A system status source reported a new snapshot.
     StatusUpdated(StatusUpdate),
+    /// The MPRIS now-playing snapshot changed.
+    MediaUpdated(Option<MediaInfo>),
+    /// The now-playing widget was clicked.
+    ToggleMedia,
 }
 
 /// What a popped-up context menu was opened for.
@@ -161,6 +166,8 @@ pub struct Panel {
     battery: Option<BatteryInfo>,
     network: Option<NetworkInfo>,
     volume: Option<VolumeInfo>,
+    media_handle: MprisHandle,
+    media: Option<MediaInfo>,
     app_icons: HashMap<String, Option<AppIcon>>,
 }
 
@@ -199,6 +206,8 @@ impl Panel {
             battery: None,
             network: None,
             volume: None,
+            media_handle: MprisHandle::spawn(),
+            media: None,
             app_icons,
         }
     }
@@ -364,6 +373,14 @@ impl Panel {
                     StatusUpdate::Network(info) => self.network = info,
                     StatusUpdate::Volume(info) => self.volume = info,
                 }
+                Task::none()
+            }
+            Message::MediaUpdated(media) => {
+                self.media = media;
+                Task::none()
+            }
+            Message::ToggleMedia => {
+                self.media_handle.send(mpris::Command::PlayPause);
                 Task::none()
             }
             _ => Task::none(),
@@ -878,6 +895,11 @@ impl Panel {
                     }
                 }
                 "clock" => row = row.push(self.clock_widget(foreground, clock_align)),
+                "mpris" => {
+                    if let Some(media) = &self.media {
+                        row = row.push(media_button(media, foreground, accent, background));
+                    }
+                }
                 "network" => {
                     if let Some(network) = &self.network {
                         row = row.push(status_pill(
@@ -967,6 +989,10 @@ impl Panel {
             id: self.status_handle.id(),
             events: self.status_handle.events().clone(),
         };
+        let media_key = MediaSubscription {
+            id: self.media_handle.id(),
+            events: self.media_handle.events().clone(),
+        };
         Subscription::batch([
             Subscription::run(clock_stream),
             Subscription::run_with(self.config_path.clone(), |path: &PathBuf| {
@@ -980,6 +1006,7 @@ impl Panel {
             Subscription::run_with(tasks_key, |key| tasks_stream(key.events.clone())),
             Subscription::run_with(workspaces_key, |key| workspaces_stream(key.events.clone())),
             Subscription::run_with(status_key, |key| status_stream(key.events.clone())),
+            Subscription::run_with(media_key, |key| media_stream(key.events.clone())),
             iced::event::listen_with(window_event),
         ])
     }
@@ -1005,6 +1032,10 @@ const BATTERY_LABEL_WIDTH: f32 = 32.0;
 /// Fixed width of the volume percentage slot (fits `99%`), so the tray
 /// icons do not shift when the volume changes digit count.
 const VOLUME_LABEL_WIDTH: f32 = 25.0;
+/// Maximum characters of the MPRIS now-playing label (including ellipsis).
+const MEDIA_LABEL_MAX_CHARS: usize = 24;
+/// Fixed width of the now-playing label slot, so changes do not shift the tray.
+const MEDIA_LABEL_WIDTH: f32 = 170.0;
 
 /// Subscription key carrying the task-list receiver without hashing the channel.
 struct TasksSubscription {
@@ -1072,6 +1103,29 @@ fn status_stream(
     unfold(events, |events| async {
         let update = events.recv().await.ok()?;
         Some((Message::StatusUpdated(update), events))
+    })
+}
+
+/// Subscription key carrying the MPRIS receiver without hashing the channel.
+struct MediaSubscription {
+    id: u64,
+    events: smol::channel::Receiver<Option<MediaInfo>>,
+}
+
+impl Hash for MediaSubscription {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+    }
+}
+
+fn media_stream(
+    events: smol::channel::Receiver<Option<MediaInfo>>,
+) -> impl iced::futures::Stream<Item = Message> {
+    use iced::futures::stream::unfold;
+
+    unfold(events, |events| async {
+        let media = events.recv().await.ok()?;
+        Some((Message::MediaUpdated(media), events))
     })
 }
 
@@ -1580,6 +1634,49 @@ fn status_icon(kind: IconKind, color: Color, background: Color) -> Element<'stat
     canvas(StatusIcon::new(kind, color, background))
         .width(Length::Fixed(ICON_SIZE))
         .height(Length::Fixed(ICON_SIZE))
+        .into()
+}
+
+fn media_button(
+    media: &MediaInfo,
+    foreground: Color,
+    accent: Color,
+    background: Color,
+) -> Element<'static, Message> {
+    let label = mpris::truncate(&media.label(), MEDIA_LABEL_MAX_CHARS);
+    let (icon_color, text_color) = if media.playing {
+        (accent, foreground)
+    } else {
+        (
+            Color {
+                a: foreground.a * 0.55,
+                ..foreground
+            },
+            Color {
+                a: foreground.a * 0.65,
+                ..foreground
+            },
+        )
+    };
+    let content = container(
+        widget::row![
+            status_icon(IconKind::Media, icon_color, background),
+            container(text(label).size(12).color(text_color))
+                .width(Length::Fixed(MEDIA_LABEL_WIDTH))
+                .align_x(Alignment::Start),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .padding([0, 4])
+    .height(Length::Fill)
+    .align_y(Alignment::Center);
+
+    button(content)
+        .padding(0)
+        .height(Length::Fill)
+        .on_press(Message::ToggleMedia)
+        .style(bar_button_style(false, foreground))
         .into()
 }
 

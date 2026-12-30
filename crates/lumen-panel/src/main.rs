@@ -8,6 +8,7 @@ mod app;
 mod clock;
 mod icons;
 mod logo;
+mod mpris;
 mod status;
 mod tasks;
 mod watch;

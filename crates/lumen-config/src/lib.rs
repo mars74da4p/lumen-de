@@ -128,6 +128,7 @@ impl Default for WidgetsConfig {
             // Windows 10-style taskbar: the clock lives in the right tray.
             center: Vec::new(),
             right: vec![
+                "mpris".into(),
                 "network".into(),
                 "volume".into(),
                 "battery".into(),
@@ -311,7 +312,7 @@ mod tests {
         );
         assert_eq!(
             config.panel.widgets.right,
-            vec!["network", "volume", "battery", "clock"]
+            vec!["mpris", "network", "volume", "battery", "clock"]
         );
         assert_eq!(config.wallpaper.image, "");
         assert_eq!(config.wallpaper.color, Rgb::new(0x1e, 0x1e, 0x2e));

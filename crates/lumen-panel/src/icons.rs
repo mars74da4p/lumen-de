@@ -39,6 +39,8 @@ pub enum IconKind {
         /// Wi-Fi signal strength (0–100), if known.
         strength: Option<u8>,
     },
+    /// Beamed music note for the MPRIS "now playing" widget.
+    Media,
 }
 
 /// A canvas program that draws a status icon in a single colour.
@@ -205,6 +207,22 @@ impl<Message> canvas::Program<Message> for StatusIcon {
                     frame.stroke(&base, stroke);
                 }
             },
+            IconKind::Media => {
+                let first_stem = Path::line(p(6.3, 11.5), p(6.3, 4.4));
+                let second_stem = Path::line(p(12.4, 10.3), p(12.4, 3.2));
+                frame.stroke(&first_stem, stroke);
+                frame.stroke(&second_stem, stroke);
+                let beam = Path::new(|builder| {
+                    builder.move_to(p(6.3, 4.4));
+                    builder.line_to(p(12.4, 3.2));
+                    builder.line_to(p(12.4, 5.4));
+                    builder.line_to(p(6.3, 6.6));
+                    builder.close();
+                });
+                frame.fill(&beam, self.color);
+                frame.fill(&Path::circle(p(4.8, 11.8), 1.8 * scale), self.color);
+                frame.fill(&Path::circle(p(10.9, 10.6), 1.8 * scale), self.color);
+            }
         }
 
         vec![frame.into_geometry()]

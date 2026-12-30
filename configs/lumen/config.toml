@@ -15,12 +15,13 @@ foreground = "#ffffff"
 accent = "#0078d7"
 
 # Раскладка виджетов по зонам панели. Доступно: launcher, workspaces, tasks,
-# network, volume, battery, clock. Неизвестные имена пропускаются.
+# mpris, network, volume, battery, clock. Неизвестные имена пропускаются.
+# mpris — индикатор «сейчас играет» (MPRIS), клик ставит паузу/продолжает.
 # По умолчанию — как в Windows 10: часы справа, центр пуст.
 [panel.widgets]
 left = ["launcher", "workspaces", "tasks"]
 center = []
-right = ["network", "volume", "battery", "clock"]
+right = ["mpris", "network", "volume", "battery", "clock"]
 
 [panel.clock]
 format = "%H:%M" # верхняя строка трея; %H:%M:%S — если очень хочется секунд
