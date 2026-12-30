@@ -296,7 +296,7 @@ impl Panel {
             .padding([0, 0])
             .height(Length::Fill)
             .align_y(Alignment::Center);
-        let show_desktop = show_desktop_button(background, foreground);
+        let show_desktop = show_desktop_button(accent, foreground);
         let content = widget::row![left, center_slot, right_slot, show_desktop]
             .align_y(Alignment::Center)
             .height(Length::Fill);
@@ -608,14 +608,14 @@ fn bar_button_style(
     }
 }
 
-fn show_desktop_button(background: Color, foreground: Color) -> Element<'static, Message> {
-    // Slightly darker than the panel, like the Windows 10 "Show desktop"
-    // strip at the far right edge.
-    let strip = Color {
-        r: background.r * 0.88,
-        g: background.g * 0.88,
-        b: background.b * 0.88,
-        a: background.a,
+fn show_desktop_button(accent: Color, foreground: Color) -> Element<'static, Message> {
+    // Same colour as the Lumen mark (`accent`) so the "Show desktop" strip
+    // at the far right edge stands out against the dark panel.
+    let lighten = move |amount: f32| Color {
+        r: (accent.r + amount).min(1.0),
+        g: (accent.g + amount).min(1.0),
+        b: (accent.b + amount).min(1.0),
+        a: accent.a,
     };
     button(widget::space::horizontal())
         .width(Length::Fixed(SHOW_DESKTOP_WIDTH))
@@ -624,19 +624,9 @@ fn show_desktop_button(background: Color, foreground: Color) -> Element<'static,
         .on_press(Message::ToggleShowDesktop)
         .style(move |_theme: &Theme, status| button::Style {
             background: Some(Background::Color(match status {
-                button::Status::Hovered => Color {
-                    r: (strip.r + 0.05).min(1.0),
-                    g: (strip.g + 0.05).min(1.0),
-                    b: (strip.b + 0.05).min(1.0),
-                    a: strip.a,
-                },
-                button::Status::Pressed => Color {
-                    r: (strip.r + 0.09).min(1.0),
-                    g: (strip.g + 0.09).min(1.0),
-                    b: (strip.b + 0.09).min(1.0),
-                    a: strip.a,
-                },
-                button::Status::Active | button::Status::Disabled => strip,
+                button::Status::Hovered => lighten(0.08),
+                button::Status::Pressed => lighten(0.15),
+                button::Status::Active | button::Status::Disabled => accent,
             })),
             text_color: foreground,
             border: Border {
