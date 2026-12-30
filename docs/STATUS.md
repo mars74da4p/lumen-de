@@ -581,6 +581,10 @@ release в реальной labwc-сессии): RSS ≈ 12.7 МБ, release `lum
   кадра удалены.
 - Тесты: 74 (14 + 3 + 7 + 7 + 28 + 8 + 7); `./scripts/check.sh` зелёный,
   release-сборка workspace зелёная.
+- Коммиты: `9c94080` (`feat(desktop): add wallpaper and desktop icon services`),
+  `171b156` (`feat(session): supervise panel, wallpaper and desktop`),
+  `d489a6c` (`docs: record wallpaper, desktop and session status`);
+  CI run `52739829722` — success.
 - Обновлены `ROADMAP.md`, `docs/ARCHITECTURE.md`, `README.md`, `GUIDE.txt`.
 
 ## Как продолжать работу
