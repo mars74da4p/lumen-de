@@ -48,6 +48,14 @@ pub enum Command {
     /// Minimize all visible windows, or restore the windows hidden by the
     /// previous show-desktop action.
     ToggleShowDesktop,
+    /// Minimize a single task.
+    Minimize(u64),
+    /// Maximize a task (restoring it first if it is minimized).
+    Maximize(u64),
+    /// Restore a maximized task to its normal size.
+    Unmaximize(u64),
+    /// Ask the task's window to close.
+    Close(u64),
 }
 
 /// Handle to the background task-list thread.
@@ -160,6 +168,40 @@ impl WaylandState {
                     }
                 }
                 let _ = self.connection.flush();
+            }
+            Command::Minimize(id) => {
+                if let Some(task) = self.tasks.iter().find(|task| task.info.id == id) {
+                    task.handle.set_minimized();
+                    let _ = self.connection.flush();
+                }
+            }
+            Command::Maximize(id) => {
+                if let Some(task) = self.tasks.iter().find(|task| task.info.id == id) {
+                    if task.info.minimized {
+                        task.handle.unset_minimized();
+                    }
+                    task.handle.set_maximized();
+                    if let Some(seat) = &self.seat {
+                        task.handle.activate(seat);
+                    }
+                    let _ = self.connection.flush();
+                }
+            }
+            Command::Unmaximize(id) => {
+                if let Some(task) = self.tasks.iter().find(|task| task.info.id == id) {
+                    task.handle.unset_maximized();
+                    if let Some(seat) = &self.seat {
+                        task.handle.activate(seat);
+                    }
+                    let _ = self.connection.flush();
+                }
+            }
+            Command::Close(id) => {
+                if let Some(task) = self.tasks.iter().find(|task| task.info.id == id) {
+                    self.show_desktop_saved.retain(|saved| *saved != id);
+                    task.handle.close();
+                    let _ = self.connection.flush();
+                }
             }
             Command::ToggleShowDesktop => {
                 if self.show_desktop_saved.is_empty() {

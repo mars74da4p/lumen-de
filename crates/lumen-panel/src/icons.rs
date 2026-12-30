@@ -217,6 +217,101 @@ fn is_charging(state: BatteryState) -> bool {
     matches!(state, BatteryState::Charging | BatteryState::Full)
 }
 
+/// Design grid size and rendered size of task-menu icons, in logical pixels.
+pub const MENU_ICON_SIZE: f32 = 12.0;
+
+/// Kind of glyph shown next to a task context-menu entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuIconKind {
+    /// Horizontal bar (minimize).
+    Minimize,
+    /// Single square outline (maximize).
+    Maximize,
+    /// Two overlapping squares (restore).
+    Restore,
+    /// Diagonal cross (close).
+    Close,
+}
+
+/// A canvas program that draws a small context-menu glyph.
+#[derive(Debug, Clone, Copy)]
+pub struct MenuIcon {
+    kind: MenuIconKind,
+    color: Color,
+    background: Color,
+}
+
+impl MenuIcon {
+    /// Creates a menu glyph of `kind` drawn with `color`; `background` fills
+    /// the front square of the restore glyph so the two outlines stay clear.
+    #[must_use]
+    pub const fn new(kind: MenuIconKind, color: Color, background: Color) -> Self {
+        Self {
+            kind,
+            color,
+            background,
+        }
+    }
+}
+
+impl<Message> canvas::Program<Message> for MenuIcon {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let size = bounds.width.min(bounds.height);
+        if size <= 0.0 {
+            return Vec::new();
+        }
+        let scale = size / MENU_ICON_SIZE;
+        let offset = Point::new((bounds.width - size) / 2.0, (bounds.height - size) / 2.0);
+        let p = |x: f32, y: f32| Point::new(offset.x + x * scale, offset.y + y * scale);
+        let mut frame = Frame::new(renderer, bounds.size());
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), Color::TRANSPARENT);
+        let stroke = Stroke {
+            width: 1.15 * scale,
+            style: self.color.into(),
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Stroke::default()
+        };
+        match self.kind {
+            MenuIconKind::Minimize => {
+                let bar = Path::line(p(1.6, 9.6), p(10.4, 9.6));
+                frame.stroke(&bar, stroke);
+            }
+            MenuIconKind::Maximize => {
+                let window = Path::rectangle(p(1.8, 1.8), Size::new(8.4 * scale, 8.4 * scale));
+                frame.stroke(&window, stroke);
+            }
+            MenuIconKind::Restore => {
+                let back = Path::rectangle(p(0.8, 3.4), Size::new(6.6 * scale, 6.6 * scale));
+                frame.stroke(&back, stroke);
+                frame.fill_rectangle(
+                    p(3.4, 1.2),
+                    Size::new(6.6 * scale, 6.6 * scale),
+                    self.background,
+                );
+                let front = Path::rectangle(p(3.4, 1.2), Size::new(6.6 * scale, 6.6 * scale));
+                frame.stroke(&front, stroke);
+            }
+            MenuIconKind::Close => {
+                let a = Path::line(p(1.8, 1.8), p(10.2, 10.2));
+                let b = Path::line(p(10.2, 1.8), p(1.8, 10.2));
+                frame.stroke(&a, stroke);
+                frame.stroke(&b, stroke);
+            }
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
 /// Generic placeholder used when an application has no theme icon: a small
 /// rounded window outline in the foreground colour.
 #[derive(Debug, Clone, Copy)]

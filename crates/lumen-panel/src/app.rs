@@ -1,25 +1,28 @@
 //! Panel application state, update logic and view.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
 use std::sync::Once;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};
-use iced::widget::{button, canvas, column, container, image, svg, text};
+use iced::widget::{button, canvas, column, container, image, mouse_area, svg, text};
 use iced::{
-    Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Subscription, Task,
-    Theme, widget,
+    Alignment, Background, Border, Color, Element, Length, Padding, Point, Shadow, Subscription,
+    Task, Theme, widget,
 };
-use iced_layershell::reexport::Anchor;
+use iced_layershell::actions::IcedNewPopupSettings;
+use iced_layershell::reexport::{Anchor, PopupAnchor, PopupGravity};
 use iced_layershell::to_layer_message;
 use lumen_config::{Config, PanelPosition, Rgb};
 
 use crate::app_icons::{self, AppIcon};
 use crate::clock;
-use crate::icons::{AppPlaceholder, ICON_SIZE, IconKind, StatusIcon};
+use crate::icons::{
+    AppPlaceholder, ICON_SIZE, IconKind, MENU_ICON_SIZE, MenuIcon, MenuIconKind, StatusIcon,
+};
 use crate::logo::{LumenMark, MARK_SIZE};
 use crate::status::{BatteryInfo, NetworkInfo, StatusHandle, StatusUpdate, VolumeInfo};
 use crate::tasks::{Command as TaskCommand, TaskInfo, TasksHandle};
@@ -44,14 +47,51 @@ pub enum Message {
     TasksUpdated(Vec<TaskInfo>),
     /// A task button was clicked.
     ActivateTask(u64),
+    /// Pointer moved inside a panel surface (used to anchor popups).
+    CursorMoved {
+        /// Panel surface the pointer is over.
+        window: iced::window::Id,
+        /// Pointer position in logical surface coordinates.
+        position: Point,
+    },
+    /// A task button was right-clicked.
+    OpenTaskMenu {
+        /// Panel surface that owns the popup.
+        window: iced::window::Id,
+        /// Task whose context menu should open.
+        task: u64,
+    },
+    /// A pointer button was pressed on a panel surface.
+    PanelPointerPressed {
+        /// Surface that received the press.
+        window: iced::window::Id,
+    },
+    /// Restore a minimized or maximized task from its context menu.
+    RestoreTask(u64),
+    /// Minimize a task from its context menu.
+    MinimizeTask(u64),
+    /// Maximize a task from its context menu.
+    MaximizeTask(u64),
+    /// Close a task from its context menu.
+    CloseTask(u64),
     /// The workspace list changed.
     WorkspacesUpdated(Vec<WorkspaceInfo>),
     /// A workspace button was clicked.
     ActivateWorkspace(u64),
+    /// Delayed reconciliation of task workspace membership after a switch.
+    ReconcileWorkspaces,
     /// The show-desktop strip at the right edge was clicked.
     ToggleShowDesktop,
     /// A system status source reported a new snapshot.
     StatusUpdated(StatusUpdate),
+}
+
+/// State of the task context-menu popup.
+struct TaskMenu {
+    /// Iced window id of the popup surface.
+    window: iced::window::Id,
+    /// Task the menu belongs to.
+    task: u64,
 }
 
 /// Panel state.
@@ -65,8 +105,17 @@ pub struct Panel {
     windows: Vec<iced::window::Id>,
     tasks_handle: TasksHandle,
     tasks: Vec<TaskInfo>,
+    /// Workspace each task belongs to, tracked from creation and activation
+    /// (wlr-foreign-toplevel does not report the workspace directly).
+    task_workspaces: HashMap<u64, u64>,
     workspaces_handle: WorkspacesHandle,
     workspaces: Vec<WorkspaceInfo>,
+    cursor: HashMap<iced::window::Id, Point>,
+    menu: Option<TaskMenu>,
+    /// The right press that opened `menu` also reaches `PanelPointerPressed`;
+    /// skip that one press so the fresh menu is not closed immediately.
+    skip_menu_close: bool,
+    workspace_sync_scheduled: bool,
     status_handle: StatusHandle,
     battery: Option<BatteryInfo>,
     network: Option<NetworkInfo>,
@@ -91,8 +140,13 @@ impl Panel {
             windows: Vec::new(),
             tasks_handle: TasksHandle::spawn(),
             tasks: Vec::new(),
+            task_workspaces: HashMap::new(),
             workspaces_handle: WorkspacesHandle::spawn(),
             workspaces: Vec::new(),
+            cursor: HashMap::new(),
+            menu: None,
+            skip_menu_close: false,
+            workspace_sync_scheduled: false,
             status_handle: StatusHandle::spawn(),
             battery: None,
             network: None,
@@ -138,13 +192,18 @@ impl Panel {
                 Task::none()
             }
             Message::WindowOpened(id) => {
-                if !self.windows.contains(&id) {
+                let is_menu = self.menu.as_ref().is_some_and(|menu| menu.window == id);
+                if !is_menu && !self.windows.contains(&id) {
                     self.windows.push(id);
                 }
                 Task::none()
             }
             Message::WindowClosed(id) => {
                 self.windows.retain(|known| *known != id);
+                self.cursor.remove(&id);
+                if self.menu.as_ref().is_some_and(|menu| menu.window == id) {
+                    self.menu = None;
+                }
                 Task::none()
             }
             Message::TasksUpdated(tasks) => {
@@ -155,18 +214,72 @@ impl Panel {
                     }
                 }
                 self.tasks = tasks;
-                Task::none()
+                self.prune_task_workspaces();
+                self.reconcile_task_workspaces(false);
+                let menu_missing = self
+                    .menu
+                    .as_ref()
+                    .is_some_and(|menu| !self.tasks.iter().any(|task| task.id == menu.task));
+                let sync = self.schedule_workspace_sync();
+                if menu_missing {
+                    Task::batch(vec![sync, self.close_task_menu()])
+                } else {
+                    sync
+                }
             }
             Message::ActivateTask(id) => {
                 self.tasks_handle.send(TaskCommand::Activate(id));
                 Task::none()
             }
+            Message::CursorMoved { window, position } => {
+                self.cursor.insert(window, position);
+                Task::none()
+            }
+            Message::OpenTaskMenu { window, task } => self.open_task_menu(window, task),
+            Message::PanelPointerPressed { window } => {
+                if self.skip_menu_close {
+                    self.skip_menu_close = false;
+                    Task::none()
+                } else if self.menu.as_ref().is_some_and(|menu| menu.window != window) {
+                    self.close_task_menu()
+                } else {
+                    Task::none()
+                }
+            }
+            Message::RestoreTask(id) => {
+                if let Some(task) = self.tasks.iter().find(|task| task.id == id) {
+                    if task.minimized {
+                        self.tasks_handle.send(TaskCommand::Activate(id));
+                    } else {
+                        self.tasks_handle.send(TaskCommand::Unmaximize(id));
+                    }
+                }
+                self.close_task_menu()
+            }
+            Message::MinimizeTask(id) => {
+                self.tasks_handle.send(TaskCommand::Minimize(id));
+                self.close_task_menu()
+            }
+            Message::MaximizeTask(id) => {
+                self.tasks_handle.send(TaskCommand::Maximize(id));
+                self.close_task_menu()
+            }
+            Message::CloseTask(id) => {
+                self.tasks_handle.send(TaskCommand::Close(id));
+                self.close_task_menu()
+            }
             Message::WorkspacesUpdated(workspaces) => {
                 self.workspaces = workspaces;
-                Task::none()
+                self.reconcile_task_workspaces(false);
+                self.schedule_workspace_sync()
             }
             Message::ActivateWorkspace(id) => {
                 self.workspaces_handle.send(WorkspaceCommand::Activate(id));
+                Task::none()
+            }
+            Message::ReconcileWorkspaces => {
+                self.workspace_sync_scheduled = false;
+                self.reconcile_task_workspaces(true);
                 Task::none()
             }
             Message::ToggleShowDesktop => {
@@ -183,6 +296,134 @@ impl Panel {
             }
             _ => Task::none(),
         }
+    }
+
+    fn active_workspace(&self) -> Option<u64> {
+        self.workspaces
+            .iter()
+            .find(|workspace| workspace.active)
+            .map(|workspace| workspace.id)
+    }
+
+    fn prune_task_workspaces(&mut self) {
+        let live: HashSet<u64> = self.tasks.iter().map(|task| task.id).collect();
+        self.task_workspaces.retain(|id, _| live.contains(id));
+    }
+
+    /// Assigns new tasks to the current workspace and, after a short settle
+    /// delay, moves the active task to the workspace that just became active.
+    fn reconcile_task_workspaces(&mut self, reassign_active: bool) {
+        let Some(active) = self.active_workspace() else {
+            return;
+        };
+        for task in &self.tasks {
+            self.task_workspaces.entry(task.id).or_insert(active);
+        }
+        if reassign_active {
+            for task in &self.tasks {
+                if task.active && !task.minimized {
+                    self.task_workspaces.insert(task.id, active);
+                }
+            }
+        }
+    }
+
+    fn schedule_workspace_sync(&mut self) -> Task<Message> {
+        if self.workspace_sync_scheduled {
+            return Task::none();
+        }
+        self.workspace_sync_scheduled = true;
+        Task::perform(
+            async {
+                smol::Timer::after(Duration::from_millis(40)).await;
+            },
+            |()| Message::ReconcileWorkspaces,
+        )
+    }
+
+    fn close_task_menu(&mut self) -> Task<Message> {
+        match self.menu.take() {
+            Some(menu) => Task::done(Message::RemoveWindow(menu.window)),
+            None => Task::none(),
+        }
+    }
+
+    fn open_task_menu(&mut self, window: iced::window::Id, task_id: u64) -> Task<Message> {
+        let mut tasks = Vec::new();
+        if self.menu.is_some() {
+            tasks.push(self.close_task_menu());
+        }
+        let Some(task) = self.tasks.iter().find(|task| task.id == task_id) else {
+            return Task::batch(tasks);
+        };
+        let action_count = task_menu_actions(task).len();
+        let height = task_menu_height(action_count);
+        let cursor = self
+            .cursor
+            .get(&window)
+            .copied()
+            .unwrap_or(Point::new(24.0, self.config.panel.height as f32));
+        let x = (cursor.x.round() as i32 - 10).max(0);
+        let panel_height = self.config.panel.height as i32;
+        let size = (TASK_MENU_WIDTH as u32, height);
+        let settings = match self.config.panel.position {
+            PanelPosition::Bottom => IcedNewPopupSettings::new(window, size, (x, 0, 1, 1))
+                .anchor(PopupAnchor::TopLeft)
+                .gravity(PopupGravity::TopRight),
+            PanelPosition::Top => IcedNewPopupSettings::new(window, size, (x, panel_height, 1, 1))
+                .anchor(PopupAnchor::BottomLeft)
+                .gravity(PopupGravity::BottomRight),
+        };
+        let popup_id = iced::window::Id::unique();
+        self.menu = Some(TaskMenu {
+            window: popup_id,
+            task: task_id,
+        });
+        self.skip_menu_close = true;
+        tasks.push(Task::done(Message::NewPopUp {
+            settings,
+            id: popup_id,
+        }));
+        Task::batch(tasks)
+    }
+
+    fn task_menu_view(&self, menu: &TaskMenu) -> Element<'_, Message> {
+        let background = to_color(self.config.panel.background);
+        let foreground = to_color(self.config.panel.foreground);
+        let menu_background = Color {
+            r: (background.r + 0.04).min(1.0),
+            g: (background.g + 0.04).min(1.0),
+            b: (background.b + 0.04).min(1.0),
+            a: background.a,
+        };
+        let menu_style = move |_theme: &Theme| container::Style {
+            text_color: Some(foreground),
+            background: Some(Background::Color(menu_background)),
+            border: Border {
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.16),
+                width: 1.0,
+                radius: 0.0.into(),
+            },
+            shadow: Shadow::default(),
+            snap: true,
+        };
+        let Some(task) = self.tasks.iter().find(|task| task.id == menu.task) else {
+            return container(widget::space::horizontal())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(menu_style)
+                .into();
+        };
+        let mut items = column![].width(Length::Fill);
+        for action in task_menu_actions(task) {
+            items = items.push(task_menu_item(action, task.id, foreground, menu_background));
+        }
+        container(items)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(TASK_MENU_PADDING)
+            .style(menu_style)
+            .into()
     }
 
     fn reload_config(&mut self) -> Task<Message> {
@@ -235,8 +476,13 @@ impl Panel {
         }
     }
 
-    /// Renders the panel for `window`.
-    pub fn view(&self, _window: iced::window::Id) -> Element<'_, Message> {
+    /// Renders the panel (or its context-menu popup) for `window`.
+    pub fn view(&self, window: iced::window::Id) -> Element<'_, Message> {
+        if let Some(menu) = &self.menu
+            && menu.window == window
+        {
+            return self.task_menu_view(menu);
+        }
         static FIRST_VIEW: Once = Once::new();
         FIRST_VIEW.call_once(|| {
             eprintln!(
@@ -267,6 +513,7 @@ impl Panel {
         // Windows 10-like taskbar: flat dark bar with widgets arranged into
         // left, center and right zones from `[panel.widgets]`.
         let left = self.zone(
+            window,
             &panel.widgets.left,
             foreground,
             accent,
@@ -274,6 +521,7 @@ impl Panel {
             Alignment::Start,
         );
         let center = self.zone(
+            window,
             &panel.widgets.center,
             foreground,
             accent,
@@ -281,6 +529,7 @@ impl Panel {
             Alignment::Center,
         );
         let right = self.zone(
+            window,
             &panel.widgets.right,
             foreground,
             accent,
@@ -311,6 +560,7 @@ impl Panel {
     /// Builds a row of the named widgets for one panel zone.
     fn zone<'a>(
         &'a self,
+        window: iced::window::Id,
         names: &[String],
         foreground: Color,
         accent: Color,
@@ -331,15 +581,27 @@ impl Panel {
                     }
                 }
                 "tasks" => {
-                    if rendered_workspaces && !self.tasks.is_empty() {
+                    let active_workspace = self.active_workspace();
+                    let visible: Vec<&TaskInfo> = self
+                        .tasks
+                        .iter()
+                        .filter(|task| {
+                            task_on_active_workspace(
+                                task.id,
+                                active_workspace,
+                                &self.task_workspaces,
+                            )
+                        })
+                        .collect();
+                    if rendered_workspaces && !visible.is_empty() {
                         row = row.push(zone_divider());
                     }
-                    for task in &self.tasks {
+                    for task in visible {
                         let icon = self
                             .app_icons
                             .get(&task.app_id)
                             .and_then(|icon| icon.as_ref());
-                        row = row.push(task_button(task, icon, foreground, accent));
+                        row = row.push(task_button(window, task, icon, foreground, accent));
                     }
                 }
                 "clock" => row = row.push(self.clock_widget(foreground, clock_align)),
@@ -450,6 +712,10 @@ impl Panel {
 const TASK_BUTTON_WIDTH: f32 = 200.0;
 const TASK_LABEL_MAX_CHARS: usize = 20;
 const TASK_ICON_SIZE: f32 = 16.0;
+/// Task context-menu geometry, in logical pixels.
+const TASK_MENU_WIDTH: f32 = 190.0;
+const TASK_MENU_ITEM_HEIGHT: f32 = 34.0;
+const TASK_MENU_PADDING: f32 = 4.0;
 /// Width of the show-desktop strip at the far right of the panel.
 const SHOW_DESKTOP_WIDTH: f32 = 12.0;
 const WORKSPACE_BUTTON_WIDTH: f32 = 28.0;
@@ -697,6 +963,7 @@ fn workspace_button(
 }
 
 fn task_button(
+    window: iced::window::Id,
     task: &TaskInfo,
     icon: Option<&AppIcon>,
     foreground: Color,
@@ -731,13 +998,134 @@ fn task_button(
             }),
     ];
     let id = task.id;
-    button(content)
+    let task_button = button(content)
         .width(Length::Fixed(TASK_BUTTON_WIDTH))
         .height(Length::Fill)
         .padding([0, 10])
         .on_press(Message::ActivateTask(id))
-        .style(bar_button_style(active, foreground))
+        .style(bar_button_style(active, foreground));
+    mouse_area(task_button)
+        .on_right_press(Message::OpenTaskMenu { window, task: id })
         .into()
+}
+
+/// Actions available in the task context menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TaskMenuAction {
+    Restore,
+    Minimize,
+    Maximize,
+    Close,
+}
+
+impl TaskMenuAction {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Restore => "Восстановить",
+            Self::Minimize => "Свернуть",
+            Self::Maximize => "Развернуть",
+            Self::Close => "Закрыть",
+        }
+    }
+
+    fn icon(self) -> MenuIconKind {
+        match self {
+            Self::Restore => MenuIconKind::Restore,
+            Self::Minimize => MenuIconKind::Minimize,
+            Self::Maximize => MenuIconKind::Maximize,
+            Self::Close => MenuIconKind::Close,
+        }
+    }
+
+    fn message(self, task: u64) -> Message {
+        match self {
+            Self::Restore => Message::RestoreTask(task),
+            Self::Minimize => Message::MinimizeTask(task),
+            Self::Maximize => Message::MaximizeTask(task),
+            Self::Close => Message::CloseTask(task),
+        }
+    }
+}
+
+/// Windows 10-style task menu entries for the current window state.
+fn task_menu_actions(task: &TaskInfo) -> Vec<TaskMenuAction> {
+    let mut actions = Vec::with_capacity(3);
+    if task.minimized {
+        actions.push(TaskMenuAction::Restore);
+        if !task.maximized {
+            actions.push(TaskMenuAction::Maximize);
+        }
+    } else {
+        actions.push(TaskMenuAction::Minimize);
+        if task.maximized {
+            actions.push(TaskMenuAction::Restore);
+        } else {
+            actions.push(TaskMenuAction::Maximize);
+        }
+    }
+    actions.push(TaskMenuAction::Close);
+    actions
+}
+
+fn task_menu_height(action_count: usize) -> u32 {
+    (TASK_MENU_PADDING * 2.0 + TASK_MENU_ITEM_HEIGHT * action_count as f32).round() as u32
+}
+
+fn task_menu_item(
+    action: TaskMenuAction,
+    task: u64,
+    foreground: Color,
+    menu_background: Color,
+) -> Element<'static, Message> {
+    let icon = canvas(MenuIcon::new(action.icon(), foreground, menu_background))
+        .width(Length::Fixed(MENU_ICON_SIZE))
+        .height(Length::Fixed(MENU_ICON_SIZE));
+    let content = widget::row![
+        container(icon)
+            .width(Length::Fixed(18.0))
+            .align_x(Alignment::Center),
+        text(action.label()).size(13).color(foreground),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    button(content)
+        .width(Length::Fill)
+        .height(Length::Fixed(TASK_MENU_ITEM_HEIGHT))
+        .padding([0, 10])
+        .on_press(action.message(task))
+        .style(move |_theme: &Theme, status| button::Style {
+            background: match status {
+                button::Status::Hovered => {
+                    Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.10)))
+                }
+                button::Status::Pressed => {
+                    Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.18)))
+                }
+                button::Status::Active | button::Status::Disabled => None,
+            },
+            text_color: foreground,
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 0.0.into(),
+            },
+            shadow: Shadow::default(),
+            snap: true,
+        })
+        .into()
+}
+
+fn task_on_active_workspace(
+    task_id: u64,
+    active_workspace: Option<u64>,
+    task_workspaces: &HashMap<u64, u64>,
+) -> bool {
+    match (active_workspace, task_workspaces.get(&task_id)) {
+        (Some(active), Some(workspace)) => *workspace == active,
+        // Until both workspace and task snapshots arrive, keep all tasks
+        // visible instead of hiding every window.
+        _ => true,
+    }
 }
 
 fn app_icon_element(icon: Option<&AppIcon>, foreground: Color) -> Element<'static, Message> {
@@ -862,6 +1250,12 @@ fn window_event(
             Some(Message::WindowOpened(window))
         }
         iced::Event::Window(iced::window::Event::Closed) => Some(Message::WindowClosed(window)),
+        iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+            Some(Message::CursorMoved { window, position })
+        }
+        iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_)) => {
+            Some(Message::PanelPointerPressed { window })
+        }
         _ => None,
     }
 }
@@ -978,5 +1372,88 @@ mod tests {
             ..unnamed
         };
         assert_eq!(workspace_label(&long, 2), "3");
+    }
+
+    fn task(id: u64) -> TaskInfo {
+        TaskInfo {
+            id,
+            title: "window".to_string(),
+            app_id: "app".to_string(),
+            active: false,
+            minimized: false,
+            maximized: false,
+            fullscreen: false,
+        }
+    }
+
+    #[test]
+    fn task_menu_actions_follow_window_state() {
+        let normal = task(1);
+        assert_eq!(
+            task_menu_actions(&normal),
+            vec![
+                TaskMenuAction::Minimize,
+                TaskMenuAction::Maximize,
+                TaskMenuAction::Close
+            ]
+        );
+
+        let maximized = TaskInfo {
+            maximized: true,
+            ..normal.clone()
+        };
+        assert_eq!(
+            task_menu_actions(&maximized),
+            vec![
+                TaskMenuAction::Minimize,
+                TaskMenuAction::Restore,
+                TaskMenuAction::Close
+            ]
+        );
+
+        let minimized = TaskInfo {
+            minimized: true,
+            ..normal
+        };
+        assert_eq!(
+            task_menu_actions(&minimized),
+            vec![
+                TaskMenuAction::Restore,
+                TaskMenuAction::Maximize,
+                TaskMenuAction::Close
+            ]
+        );
+
+        let minimized_maximized = TaskInfo {
+            minimized: true,
+            maximized: true,
+            ..minimized
+        };
+        assert_eq!(
+            task_menu_actions(&minimized_maximized),
+            vec![TaskMenuAction::Restore, TaskMenuAction::Close]
+        );
+    }
+
+    #[test]
+    fn filters_tasks_by_active_workspace() {
+        let mut assignments = HashMap::new();
+        assignments.insert(1, 10);
+        assignments.insert(2, 20);
+
+        assert!(task_on_active_workspace(1, Some(10), &assignments));
+        assert!(!task_on_active_workspace(2, Some(10), &assignments));
+        assert!(task_on_active_workspace(2, Some(20), &assignments));
+        // Missing workspace or unassigned task: show rather than hide all.
+        assert!(task_on_active_workspace(2, None, &assignments));
+        assert!(task_on_active_workspace(3, Some(10), &assignments));
+    }
+
+    #[test]
+    fn task_menu_height_covers_all_items() {
+        assert_eq!(
+            task_menu_height(3),
+            (TASK_MENU_PADDING * 2.0 + TASK_MENU_ITEM_HEIGHT * 3.0) as u32
+        );
     }
 }

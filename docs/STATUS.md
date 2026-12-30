@@ -9,7 +9,7 @@
 | Phase 0 — Bootstrap | завершена |
 | Phase 1 — Panel POC | завершена: POC, multi-output, fractional scale, 30-мин soak пройден |
 | Phase 2 — Window ops | в работе: задачи, столы, батарея, звук, сеть и зоны виджетов готовы |
-| Workspace | 9 крейтов собираются, 42 теста проходят |
+| Workspace | 9 крейтов собираются, 45 тестов проходят |
 | CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), статус — во вкладке Actions |
 | Публичный репозиторий | https://github.com/mars74da4p/lumen-de |
 
@@ -17,8 +17,8 @@
 
 - `cargo fmt --all -- --check` — без замечаний.
 - `cargo clippy --workspace --all-targets -- -D warnings` — без предупреждений.
-- `cargo test --workspace` — 42 теста: `lumen-common` (3), `lumen-config` (6),
-  `lumen-panel` (27), `lumen-session` (6).
+- `cargo test --workspace` — 45 тестов: `lumen-common` (3), `lumen-config` (6),
+  `lumen-panel` (30), `lumen-session` (6).
 - `cargo build --release --workspace` — собирается; release-бинарники:
   `lumen-panel` ≈ 6.6 МБ (с `zbus` и иконками SVG/PNG), `lumen-session` ≈ 436 КБ, `lumen-ctl` ≈ 298 КБ,
   заглушки ≈ 279 КБ.
@@ -50,6 +50,14 @@
   (`configs/labwc/rc.xml`): панель показывает кнопки 1–4, активный стол
   подчёркнут белой полосой, клик переключает стол (активность подтверждена
   отдельным клиентом `ext-workspace-v1`).
+- В панели задач показываются только окна активного рабочего стола:
+  `wlr-foreign-toplevel-management` не сообщает стол окна, поэтому панель
+  назначает новые окна текущему активному столу и через 40 мс после смены
+  стола переназначает активному окну новый стол (`task_workspaces` в `app.rs`).
+- По правому клику на кнопке задачи открывается контекстное меню в духе
+  Windows 10 (`xdg_popup` над панелью у курсора): «Свернуть», «Развернуть»,
+  «Восстановить», «Закрыть» с иконками; состав пунктов зависит от состояния
+  окна, меню закрывается после действия и при клике вне него.
 - Системные виджеты проверены в headless labwc с реальными сервисами: UPower
   (`DisplayDevice`: 97%, charging), NetworkManager (Wi-Fi, сила сигнала) и
   PipeWire (`wpctl`, 43%, обновления через `pactl subscribe`) — в трее справа
@@ -91,7 +99,7 @@ release в реальной labwc-сессии): RSS ≈ 12.7 МБ, release `lum
 | `lumen-common` | XDG-пути (`LumenPaths`), включая `state_home`/`state_dir`/`session_log()`, константы, `banner()`, хелперы |
 | `lumen-config` | `Config`, `PanelConfig`, `PanelPosition`, `WidgetsConfig`, `ClockConfig`, `Rgb`; загрузка TOML с лимитом 256 КиБ, ошибки без паник |
 | `lumen-ctl` | `doctor`, `version`, `help`; вывод в стиле `[ok]` / `[--]` / `[!!]` |
-| `lumen-panel` | layer-shell панель в стиле Windows 10 (знак Lumen, часы/дата, задачи с иконками приложений, рабочие столы, сеть/звук/батарея с зелёной молнией при зарядке, зоны `[panel.widgets]`), панель на каждом выходе (`daemon` + `StartMode::AllScreens`), fractional scale, `--config`/`--check-config`, inotify hot reload + `SIGUSR1`, `lumen-launcher` по клику с reaper-потоком, задачи `wlr-foreign-toplevel-management` (клик — активация/сворачивание), столы `ext-workspace-v1` (клик — переключение), статус через UPower/NetworkManager/PipeWire (`zbus`, `wpctl`/`pactl`) |
+| `lumen-panel` | layer-shell панель в стиле Windows 10 (знак Lumen, часы/дата, задачи с иконками приложений только активного рабочего стола, контекстное меню задачи «Свернуть/Развернуть/Восстановить/Закрыть», рабочие столы, сеть/звук/батарея с зелёной молнией при зарядке, зоны `[panel.widgets]`), панель на каждом выходе (`daemon` + `StartMode::AllScreens`), fractional scale, `--config`/`--check-config`, inotify hot reload + `SIGUSR1`, `lumen-launcher` по клику с reaper-потоком, задачи `wlr-foreign-toplevel-management` (клик — активация/сворачивание), столы `ext-workspace-v1` (клик — переключение), статус через UPower/NetworkManager/PipeWire (`zbus`, `wpctl`/`pactl`) |
 | `lumen-launcher` | заглушка, Phase 3 |
 | `lumen-notifyd` | заглушка, Phase 4 |
 | `lumen-osd` | заглушка, Phase 4 |
@@ -393,6 +401,45 @@ release в реальной labwc-сессии): RSS ≈ 12.7 МБ, release `lum
   `/tmp/opencode/lumen-live/panel.log`.
 - Тесты: 42 (3 + 6 + 27 + 6); `./scripts/check.sh` зелёный; release
   `lumen-panel` ≈ 6.6 МБ, RSS в живой сессии ≈ 12.7 МБ.
+- Обновлены `ROADMAP.md`, `docs/ARCHITECTURE.md`, `README.md`, `GUIDE.txt`.
+
+### 2026-12-30 — фильтр задач по рабочему столу и контекстное меню
+
+- **Фильтр по рабочему столу.** `wlr-foreign-toplevel-management` не передаёт
+  рабочий стол окна, а `ext-workspace-v1` сообщает только активный стол
+  (проверено по исходнику labwc 0.20.3). В `Panel` добавлена карта
+  `task_workspaces: HashMap<u64, u64>` (id задачи → id стола): новые задачи
+  назначаются текущему активному столу, при смене стола активное окно после
+  задержки 40 мс переназначается новому активному столу (`ReconcileWorkspaces`,
+  флаг `workspace_sync_scheduled` защищает от дублей таймеров). В зоне задач
+  остаются только окна активного стола (`task_on_active_workspace`); пока нет
+  снимка столов или назначения, задачи не скрываются. Ограничение эвристики:
+  окна, открытые до запуска панели на других столах, и окна, перенесённые
+  между столами без активации, могут определяться неверно; омнипрезентные окна
+  отдельно не отслеживаются.
+- **Контекстное меню задачи.** Правый клик по кнопке задачи открывает
+  `xdg_popup` через `iced_layershell` (`Message::OpenTaskMenu` +
+  `IcedNewPopupSettings`), привязанный к позиции курсора над панелью: для
+  нижней панели `TopLeft`/`TopRight`, для верхней — `BottomLeft`/`BottomRight`.
+  Пункты в стиле Windows 10: «Свернуть», «Развернуть», «Восстановить»,
+  «Закрыть»; состав зависит от состояния окна (`task_menu_actions`: обычное —
+  свернуть/развернуть/закрыть, развёрнутое — свернуть/восстановить/закрыть,
+  свёрнутое — восстановить/развернуть/закрыть, свёрнутое развёрнутое —
+  восстановить/закрыть). Иконки пунктов — canvas `MenuIcon` 12×12
+  (`icons.rs`); действия отправляют команды `tasks.rs` `Minimize`, `Maximize`,
+  `Unmaximize`, `Close` (`unset_minimized`/`set_maximized`/`unset_maximized`/
+  `close`). Меню закрывается после действия, при клике по панели вне popup
+  (`PanelPointerPressed`), при клике вне панели (compositor шлёт `popup_done`)
+  и при исчезновении задачи.
+- Проверено в живой сессии labwc (1920×1080, виртуальный указатель): меню
+  открывается над кнопкой задачи у курсора (anchor_rect `x=275` при курсоре
+  `x=285`, popup 190×110), «Свернуть» скрывает qterminal, «Восстановить»
+  возвращает, «Развернуть» разворачивает окно, «Восстановить» возвращает
+  обычный размер, «Закрыть» отправляет `xdg_toplevel.close`; клик по пустой
+  панели и клик по окну закрывают меню. Переключение на стол 2 скрывает
+  задачу стола 1; новое окно на столе 2 показывается только там, возврат на
+  стол 1 снова показывает только исходное окно.
+- Тесты: 45 (3 + 6 + 30 + 6); `./scripts/check.sh` зелёный.
 - Обновлены `ROADMAP.md`, `docs/ARCHITECTURE.md`, `README.md`, `GUIDE.txt`.
 
 ## Как продолжать работу
