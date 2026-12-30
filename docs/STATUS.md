@@ -495,6 +495,10 @@ release в реальной labwc-сессии): RSS ≈ 12.7 МБ, release `lum
   уже рассчитаны на добавление приложения по `desktop_id`.
 - Тесты: 55 (3 + 6 + 40 + 6); `./scripts/check.sh` зелёный. Release
   `lumen-panel` ≈ 6.6 МБ (6 968 520 байт), RSS в живой сессии ≈ 12.9 МБ.
+- Коммит `4335214` (`feat(panel): pin applications to the taskbar`),
+  CI run `52731849644` — success (2m0s). Release-панель пересобрана и
+  перезапущена в живой сессии (`/tmp/opencode/lumen-live/panel.pid`, PID 21198
+  на момент проверки).
 - Обновлены `ROADMAP.md`, `docs/ARCHITECTURE.md`, `README.md`, `GUIDE.txt`.
 
 ## Как продолжать работу
