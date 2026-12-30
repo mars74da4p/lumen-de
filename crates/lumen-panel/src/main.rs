@@ -7,8 +7,10 @@
 mod app;
 mod app_icons;
 mod clock;
+mod desktop;
 mod icons;
 mod logo;
+mod pinned;
 mod status;
 mod tasks;
 mod watch;

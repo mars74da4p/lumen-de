@@ -1,4 +1,4 @@
-//! Application icon lookup for task buttons.
+//! Application icon lookup for task buttons and pinned apps.
 //!
 //! A Wayland `app_id` is resolved to an icon file through the matching
 //! `.desktop` entry (`Icon=`) or, failing that, by trying the `app_id` itself
@@ -9,6 +9,8 @@ use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+use crate::desktop;
 
 /// Resolved icon file for an application.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,17 +23,26 @@ pub enum AppIcon {
 
 /// Resolves the icon for a Wayland application id, if one can be found.
 pub fn resolve(app_id: &str) -> Option<AppIcon> {
+    resolve_with(app_id, None)
+}
+
+/// Resolves the icon for an application, preferring an explicit `.desktop`
+/// file id (used by pinned entries that may not have a running window yet).
+pub fn resolve_with(app_id: &str, desktop_id: Option<&str>) -> Option<AppIcon> {
     let app_id = app_id.trim();
-    if app_id.is_empty() {
+    let entry = desktop_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .and_then(desktop::find_by_id)
+        .or_else(|| desktop::find_by_app_id(app_id));
+    if app_id.is_empty() && entry.is_none() {
         return None;
     }
 
-    let entry = find_desktop_entry(app_id);
     let desktop_icon = entry.as_ref().and_then(|entry| entry.icon.as_deref());
-
-    if let Some(icon) = desktop_icon {
-        if icon.starts_with('/') {
-            return classify_path(Path::new(icon));
+    if let Some(icon) = desktop_icon.filter(|icon| icon.starts_with('/')) {
+        if let Some(found) = classify_path(Path::new(icon)) {
+            return Some(found);
         }
     }
 
@@ -189,113 +200,6 @@ const ICON_SIZES: &[&str] = &[
 ];
 const ICON_CONTEXTS: &[&str] = &["apps", "panel", "devices", "places", "actions", "mimetypes"];
 
-/// Values parsed from the `[Desktop Entry]` section of a `.desktop` file.
-struct DesktopEntry {
-    icon: Option<String>,
-    startup_wm_class: Option<String>,
-}
-
-fn application_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Some(home) = env::var_os("HOME") {
-        dirs.push(PathBuf::from(&home).join(".local/share/applications"));
-    }
-    if let Some(data_home) = env::var_os("XDG_DATA_HOME") {
-        dirs.push(PathBuf::from(data_home).join("applications"));
-    }
-    let data_dirs =
-        env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".to_string());
-    for dir in data_dirs.split(':').filter(|dir| !dir.is_empty()) {
-        dirs.push(Path::new(dir).join("applications"));
-    }
-    let mut deduped = Vec::new();
-    for dir in dirs {
-        if dir.is_dir() && !deduped.contains(&dir) {
-            deduped.push(dir);
-        }
-    }
-    deduped
-}
-
-fn find_desktop_entry(app_id: &str) -> Option<DesktopEntry> {
-    let app_id_lower = app_id.to_ascii_lowercase();
-    for dir in application_dirs() {
-        // Fast path: file named after the app id.
-        if let Ok(entries) = fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|ext| ext.to_str()) != Some("desktop") {
-                    continue;
-                }
-                let stem = path.file_stem().and_then(|stem| stem.to_str());
-                let matches_name = stem.is_some_and(|stem| {
-                    stem.eq_ignore_ascii_case(app_id) || stem.eq_ignore_ascii_case(&app_id_lower)
-                });
-                if matches_name {
-                    if let Some(parsed) = read_desktop_entry(&path) {
-                        return Some(parsed);
-                    }
-                }
-            }
-            // Slow path: match StartupWMClass.
-            if let Ok(entries) = fs::read_dir(&dir) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.extension().and_then(|ext| ext.to_str()) != Some("desktop") {
-                        continue;
-                    }
-                    if let Some(parsed) = read_desktop_entry(&path) {
-                        if parsed
-                            .startup_wm_class
-                            .as_deref()
-                            .is_some_and(|class| class.eq_ignore_ascii_case(app_id))
-                        {
-                            return Some(parsed);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-fn read_desktop_entry(path: &Path) -> Option<DesktopEntry> {
-    let contents = fs::read_to_string(path).ok()?;
-    Some(parse_desktop_entry(&contents))
-}
-
-fn parse_desktop_entry(contents: &str) -> DesktopEntry {
-    let mut icon = None;
-    let mut startup_wm_class = None;
-    let mut in_entry = false;
-    for line in contents.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            in_entry = line == "[Desktop Entry]";
-            continue;
-        }
-        if !in_entry || line.starts_with('#') {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let value = value.trim();
-        match key.trim() {
-            "Icon" if !value.is_empty() => icon = Some(value.to_string()),
-            "StartupWMClass" if !value.is_empty() => {
-                startup_wm_class = Some(value.to_string());
-            }
-            _ => {}
-        }
-    }
-    DesktopEntry {
-        icon,
-        startup_wm_class,
-    }
-}
-
 fn candidate_names(app_id: &str, desktop_icon: Option<&str>) -> Vec<String> {
     let mut names = Vec::new();
     let mut push = |name: &str| {
@@ -381,12 +285,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_desktop_entry_main_section_only() {
-        let entry = parse_desktop_entry(
-            "[Desktop Entry]\nType=Application\nName=QTerminal\nIcon=utilities-terminal\nStartupWMClass=qterminal\n\n[Desktop Action drop]\nIcon=drop-icon\n",
-        );
-        assert_eq!(entry.icon.as_deref(), Some("utilities-terminal"));
-        assert_eq!(entry.startup_wm_class.as_deref(), Some("qterminal"));
+    fn empty_app_id_has_no_icon() {
+        assert!(resolve("  ").is_none());
     }
 
     #[test]

@@ -231,6 +231,12 @@ pub enum MenuIconKind {
     Restore,
     /// Diagonal cross (close).
     Close,
+    /// Pushpin (pin to the panel).
+    Pin,
+    /// Pushpin with a slash (unpin from the panel).
+    Unpin,
+    /// Right-pointing triangle (launch).
+    Launch,
 }
 
 /// A canvas program that draws a small context-menu glyph.
@@ -306,6 +312,26 @@ impl<Message> canvas::Program<Message> for MenuIcon {
                 let b = Path::line(p(10.2, 1.8), p(1.8, 10.2));
                 frame.stroke(&a, stroke);
                 frame.stroke(&b, stroke);
+            }
+            MenuIconKind::Pin | MenuIconKind::Unpin => {
+                frame.fill(&Path::circle(p(3.6, 3.6), 1.9 * scale), self.color);
+                let shaft = Path::line(p(4.8, 4.8), p(10.4, 10.4));
+                let collar = Path::line(p(3.0, 6.6), p(6.6, 3.0));
+                frame.stroke(&shaft, stroke);
+                frame.stroke(&collar, stroke);
+                if self.kind == MenuIconKind::Unpin {
+                    let slash = Path::line(p(1.4, 10.6), p(10.6, 1.4));
+                    frame.stroke(&slash, stroke);
+                }
+            }
+            MenuIconKind::Launch => {
+                let triangle = Path::new(|builder| {
+                    builder.move_to(p(3.2, 2.0));
+                    builder.line_to(p(10.0, 6.0));
+                    builder.line_to(p(3.2, 10.0));
+                    builder.close();
+                });
+                frame.fill(&triangle, self.color);
             }
         }
         vec![frame.into_geometry()]

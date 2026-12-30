@@ -20,10 +20,12 @@ use lumen_config::{Config, PanelPosition, Rgb};
 
 use crate::app_icons::{self, AppIcon};
 use crate::clock;
+use crate::desktop;
 use crate::icons::{
     AppPlaceholder, ICON_SIZE, IconKind, MENU_ICON_SIZE, MenuIcon, MenuIconKind, StatusIcon,
 };
 use crate::logo::{LumenMark, MARK_SIZE};
+use crate::pinned::{PinnedApp, PinnedStore};
 use crate::status::{BatteryInfo, NetworkInfo, StatusHandle, StatusUpdate, VolumeInfo};
 use crate::tasks::{Command as TaskCommand, TaskInfo, TasksHandle};
 use crate::watch;
@@ -61,6 +63,23 @@ pub enum Message {
         /// Task whose context menu should open.
         task: u64,
     },
+    /// A pinned taskbar button was right-clicked.
+    OpenPinnedMenu {
+        /// Panel surface that owns the popup.
+        window: iced::window::Id,
+        /// Application id of the pinned entry.
+        app_id: String,
+    },
+    /// A pinned taskbar button was clicked.
+    ActivatePinned(String),
+    /// Launch a pinned application from its context menu.
+    LaunchPinned(String),
+    /// Pin the running application of a task to the taskbar.
+    PinTask(u64),
+    /// Remove an application from the pinned list.
+    UnpinApp(String),
+    /// Close all windows of a grouped application.
+    CloseTasks(Vec<u64>),
     /// A pointer button was pressed on a panel surface.
     PanelPointerPressed {
         /// Surface that received the press.
@@ -86,12 +105,30 @@ pub enum Message {
     StatusUpdated(StatusUpdate),
 }
 
+/// What a popped-up context menu was opened for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MenuTarget {
+    /// A regular (unpinned) task button.
+    Task(u64),
+    /// A pinned taskbar entry, keyed by its application id.
+    Pinned(String),
+}
+
+/// One row of a task context menu.
+struct MenuItem {
+    label: &'static str,
+    icon: MenuIconKind,
+    message: Message,
+}
+
 /// State of the task context-menu popup.
 struct TaskMenu {
     /// Iced window id of the popup surface.
     window: iced::window::Id,
-    /// Task the menu belongs to.
-    task: u64,
+    /// Target the menu was opened for.
+    target: MenuTarget,
+    /// Entries captured when the menu opened.
+    items: Vec<MenuItem>,
 }
 
 /// Panel state.
@@ -105,6 +142,7 @@ pub struct Panel {
     windows: Vec<iced::window::Id>,
     tasks_handle: TasksHandle,
     tasks: Vec<TaskInfo>,
+    pinned: PinnedStore,
     /// Workspace each task belongs to, tracked from creation and activation
     /// (wlr-foreign-toplevel does not report the workspace directly).
     task_workspaces: HashMap<u64, u64>,
@@ -130,6 +168,12 @@ impl Panel {
         let now = Local::now();
         let clock_text = clock::format_time(&now, &config.panel.clock.format);
         let date_text = format_date(&now, &config.panel.clock.date_format);
+        let pinned = PinnedStore::load(config_path.with_file_name("pinned.toml"));
+        let mut app_icons = HashMap::new();
+        for pin in pinned.apps() {
+            let icon = app_icons::resolve_with(&pin.app_id, pin.desktop_id.as_deref());
+            app_icons.insert(pin.app_id.clone(), icon);
+        }
         Self {
             config,
             config_path,
@@ -140,6 +184,7 @@ impl Panel {
             windows: Vec::new(),
             tasks_handle: TasksHandle::spawn(),
             tasks: Vec::new(),
+            pinned,
             task_workspaces: HashMap::new(),
             workspaces_handle: WorkspacesHandle::spawn(),
             workspaces: Vec::new(),
@@ -151,7 +196,7 @@ impl Panel {
             battery: None,
             network: None,
             volume: None,
-            app_icons: HashMap::new(),
+            app_icons,
         }
     }
 
@@ -216,10 +261,10 @@ impl Panel {
                 self.tasks = tasks;
                 self.prune_task_workspaces();
                 self.reconcile_task_workspaces(false);
-                let menu_missing = self
-                    .menu
-                    .as_ref()
-                    .is_some_and(|menu| !self.tasks.iter().any(|task| task.id == menu.task));
+                let menu_missing = self.menu.as_ref().is_some_and(|menu| match &menu.target {
+                    MenuTarget::Task(id) => !self.tasks.iter().any(|task| task.id == *id),
+                    MenuTarget::Pinned(app_id) => !self.pinned.is_pinned(app_id),
+                });
                 let sync = self.schedule_workspace_sync();
                 if menu_missing {
                     Task::batch(vec![sync, self.close_task_menu()])
@@ -236,6 +281,29 @@ impl Panel {
                 Task::none()
             }
             Message::OpenTaskMenu { window, task } => self.open_task_menu(window, task),
+            Message::OpenPinnedMenu { window, app_id } => self.open_pinned_menu(window, app_id),
+            Message::ActivatePinned(app_id) => {
+                self.activate_pinned(&app_id);
+                Task::none()
+            }
+            Message::LaunchPinned(app_id) => {
+                self.launch_pinned(&app_id);
+                self.close_task_menu()
+            }
+            Message::PinTask(id) => {
+                self.pin_task(id);
+                self.close_task_menu()
+            }
+            Message::UnpinApp(app_id) => {
+                self.unpin_app(&app_id);
+                self.close_task_menu()
+            }
+            Message::CloseTasks(ids) => {
+                for id in ids {
+                    self.tasks_handle.send(TaskCommand::Close(id));
+                }
+                self.close_task_menu()
+            }
             Message::PanelPointerPressed { window } => {
                 if self.skip_menu_close {
                     self.skip_menu_close = false;
@@ -348,16 +416,180 @@ impl Panel {
         }
     }
 
+    fn visible_tasks_for_pin<'a>(&'a self, pin: &PinnedApp) -> Vec<&'a TaskInfo> {
+        let active = self.active_workspace();
+        self.tasks
+            .iter()
+            .filter(|task| {
+                task_on_active_workspace(task.id, active, &self.task_workspaces)
+                    && pin_matches_task(pin, task)
+            })
+            .collect()
+    }
+
+    fn activate_pinned(&self, app_id: &str) {
+        let Some(pin) = self.pinned.get(app_id) else {
+            return;
+        };
+        let ids: Vec<u64> = self
+            .visible_tasks_for_pin(pin)
+            .into_iter()
+            .map(|task| task.id)
+            .collect();
+        if ids.is_empty() {
+            self.launch_pinned(app_id);
+        } else {
+            self.tasks_handle.send(TaskCommand::ActivateGroup(ids));
+        }
+    }
+
+    fn launch_pinned(&self, app_id: &str) {
+        let Some(pin) = self.pinned.get(app_id) else {
+            return;
+        };
+        let entry = pin
+            .desktop_id
+            .as_deref()
+            .and_then(desktop::find_by_id)
+            .or_else(|| desktop::find_by_app_id(&pin.app_id));
+        let result = match entry {
+            Some(entry) => desktop::launch(&entry),
+            None => desktop::launch_program(&pin.app_id),
+        };
+        if let Err(err) = result {
+            eprintln!(
+                "[lumen-panel] failed to launch pinned {}: {err}",
+                pin.app_id
+            );
+        }
+    }
+
+    fn pin_task(&mut self, task_id: u64) {
+        let Some(task) = self.tasks.iter().find(|task| task.id == task_id) else {
+            return;
+        };
+        let app_id = task.app_id.trim();
+        if app_id.is_empty() || self.pinned.is_pinned(app_id) {
+            return;
+        }
+        let entry = desktop::find_by_app_id(app_id);
+        let desktop_id = entry.as_ref().map(|entry| entry.id.clone());
+        let name = entry
+            .as_ref()
+            .map(|entry| entry.name.clone())
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| Some(task.title.clone()).filter(|title| !title.trim().is_empty()));
+        let Some(pin) = PinnedApp::new(app_id, desktop_id, name) else {
+            return;
+        };
+        let pin_app_id = pin.app_id.clone();
+        let desktop_icon = pin.desktop_id.clone();
+        if self.pinned.pin(pin) {
+            let icon = app_icons::resolve_with(&pin_app_id, desktop_icon.as_deref());
+            self.app_icons.entry(pin_app_id).or_insert(icon);
+            if let Err(err) = self.pinned.save() {
+                eprintln!(
+                    "[lumen-panel] failed to save {}: {err}",
+                    self.pinned.path().display()
+                );
+            }
+        }
+    }
+
+    fn unpin_app(&mut self, app_id: &str) {
+        if self.pinned.unpin(app_id) {
+            if let Err(err) = self.pinned.save() {
+                eprintln!(
+                    "[lumen-panel] failed to save {}: {err}",
+                    self.pinned.path().display()
+                );
+            }
+        }
+    }
+
+    fn task_menu_items(&self, task_id: u64) -> Vec<MenuItem> {
+        let Some(task) = self.tasks.iter().find(|task| task.id == task_id) else {
+            return Vec::new();
+        };
+        let mut items = window_menu_items(task);
+        if !task.app_id.trim().is_empty() {
+            if let Some(pin) = pin_for_task(&self.pinned, task) {
+                items.push(MenuItem {
+                    label: "Открепить от панели",
+                    icon: MenuIconKind::Unpin,
+                    message: Message::UnpinApp(pin.app_id.clone()),
+                });
+            } else {
+                items.push(MenuItem {
+                    label: "Закрепить на панели",
+                    icon: MenuIconKind::Pin,
+                    message: Message::PinTask(task_id),
+                });
+            }
+        }
+        items
+    }
+
+    fn pinned_menu_items(&self, app_id: &str) -> Vec<MenuItem> {
+        let Some(pin) = self.pinned.get(app_id) else {
+            return Vec::new();
+        };
+        let tasks = self.visible_tasks_for_pin(pin);
+        let mut items = Vec::new();
+        if tasks.is_empty() {
+            items.push(MenuItem {
+                label: "Запустить",
+                icon: MenuIconKind::Launch,
+                message: Message::LaunchPinned(pin.app_id.clone()),
+            });
+        } else {
+            let representative = tasks
+                .iter()
+                .find(|task| task.active && !task.minimized)
+                .copied()
+                .unwrap_or(tasks[0]);
+            items.extend(window_menu_items(representative));
+            if tasks.len() > 1 {
+                let ids: Vec<u64> = tasks.iter().map(|task| task.id).collect();
+                items.push(MenuItem {
+                    label: "Закрыть все окна",
+                    icon: MenuIconKind::Close,
+                    message: Message::CloseTasks(ids),
+                });
+            }
+        }
+        items.push(MenuItem {
+            label: "Открепить от панели",
+            icon: MenuIconKind::Unpin,
+            message: Message::UnpinApp(pin.app_id.clone()),
+        });
+        items
+    }
+
     fn open_task_menu(&mut self, window: iced::window::Id, task_id: u64) -> Task<Message> {
+        let items = self.task_menu_items(task_id);
+        self.open_menu(window, MenuTarget::Task(task_id), items)
+    }
+
+    fn open_pinned_menu(&mut self, window: iced::window::Id, app_id: String) -> Task<Message> {
+        let items = self.pinned_menu_items(&app_id);
+        self.open_menu(window, MenuTarget::Pinned(app_id), items)
+    }
+
+    fn open_menu(
+        &mut self,
+        window: iced::window::Id,
+        target: MenuTarget,
+        items: Vec<MenuItem>,
+    ) -> Task<Message> {
         let mut tasks = Vec::new();
         if self.menu.is_some() {
             tasks.push(self.close_task_menu());
         }
-        let Some(task) = self.tasks.iter().find(|task| task.id == task_id) else {
+        if items.is_empty() {
             return Task::batch(tasks);
-        };
-        let action_count = task_menu_actions(task).len();
-        let height = task_menu_height(action_count);
+        }
+        let height = task_menu_height(items.len());
         let cursor = self
             .cursor
             .get(&window)
@@ -377,7 +609,8 @@ impl Panel {
         let popup_id = iced::window::Id::unique();
         self.menu = Some(TaskMenu {
             window: popup_id,
-            task: task_id,
+            target,
+            items,
         });
         self.skip_menu_close = true;
         tasks.push(Task::done(Message::NewPopUp {
@@ -407,16 +640,9 @@ impl Panel {
             shadow: Shadow::default(),
             snap: true,
         };
-        let Some(task) = self.tasks.iter().find(|task| task.id == menu.task) else {
-            return container(widget::space::horizontal())
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(menu_style)
-                .into();
-        };
         let mut items = column![].width(Length::Fill);
-        for action in task_menu_actions(task) {
-            items = items.push(task_menu_item(action, task.id, foreground, menu_background));
+        for item in &menu.items {
+            items = items.push(task_menu_item(item, foreground, menu_background));
         }
         container(items)
             .width(Length::Fill)
@@ -593,10 +819,31 @@ impl Panel {
                             )
                         })
                         .collect();
-                    if rendered_workspaces && !visible.is_empty() {
+                    let unpinned: Vec<&TaskInfo> = visible
+                        .iter()
+                        .copied()
+                        .filter(|task| !task_is_pinned(task, &self.pinned))
+                        .collect();
+                    if rendered_workspaces
+                        && (!self.pinned.apps().is_empty() || !unpinned.is_empty())
+                    {
                         row = row.push(zone_divider());
                     }
-                    for task in visible {
+                    for pin in self.pinned.apps() {
+                        let pin_tasks: Vec<&TaskInfo> = visible
+                            .iter()
+                            .copied()
+                            .filter(|task| pin_matches_task(pin, task))
+                            .collect();
+                        let icon = self
+                            .app_icons
+                            .get(&pin.app_id)
+                            .and_then(|icon| icon.as_ref());
+                        row = row.push(pinned_button(
+                            window, pin, &pin_tasks, icon, foreground, accent,
+                        ));
+                    }
+                    for task in unpinned {
                         let icon = self
                             .app_icons
                             .get(&task.app_id)
@@ -710,6 +957,8 @@ impl Panel {
 
 /// Width of a task button in the panel, in logical pixels.
 const TASK_BUTTON_WIDTH: f32 = 200.0;
+/// Width of an idle pinned-app button (icon only), in logical pixels.
+const PINNED_BUTTON_WIDTH: f32 = 48.0;
 const TASK_LABEL_MAX_CHARS: usize = 20;
 const TASK_ICON_SIZE: f32 = 16.0;
 /// Task context-menu geometry, in logical pixels.
@@ -1009,6 +1258,108 @@ fn task_button(
         .into()
 }
 
+/// Renders a pinned application: icon-only while idle, expanding into a
+/// labelled running button when the app has windows on the active workspace.
+fn pinned_button(
+    window: iced::window::Id,
+    pin: &PinnedApp,
+    tasks: &[&TaskInfo],
+    icon: Option<&AppIcon>,
+    foreground: Color,
+    accent: Color,
+) -> Element<'static, Message> {
+    let app_id = pin.app_id.clone();
+    let running = !tasks.is_empty();
+    let active = tasks.iter().any(|task| task.active && !task.minimized);
+    if !running {
+        let content = container(app_icon_element(icon, foreground))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center);
+        let button = button(content)
+            .width(Length::Fixed(PINNED_BUTTON_WIDTH))
+            .height(Length::Fill)
+            .padding([0, 0])
+            .on_press(Message::ActivatePinned(app_id.clone()))
+            .style(bar_button_style(false, foreground));
+        return mouse_area(button)
+            .on_right_press(Message::OpenPinnedMenu { window, app_id })
+            .into();
+    }
+    let representative = tasks
+        .iter()
+        .find(|task| task.active && !task.minimized)
+        .copied()
+        .unwrap_or(tasks[0]);
+    let all_minimized = tasks.iter().all(|task| task.minimized);
+    let label_color = if all_minimized && !active {
+        Color {
+            a: 0.65,
+            ..foreground
+        }
+    } else {
+        foreground
+    };
+    let indicator = if active {
+        accent
+    } else {
+        Color {
+            a: 0.45,
+            ..foreground
+        }
+    };
+    let content = column![
+        container(
+            widget::row![
+                app_icon_element(icon, foreground),
+                text(task_label(representative)).size(12).color(label_color),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+        )
+        .height(Length::Fill)
+        .align_y(Alignment::Center),
+        container(widget::space::horizontal())
+            .height(2)
+            .width(Length::Fill)
+            .style(move |_theme: &Theme| container::Style {
+                background: Some(Background::Color(indicator)),
+                ..container::Style::default()
+            }),
+    ];
+    let button = button(content)
+        .width(Length::Fixed(TASK_BUTTON_WIDTH))
+        .height(Length::Fill)
+        .padding([0, 10])
+        .on_press(Message::ActivatePinned(app_id.clone()))
+        .style(bar_button_style(active, foreground));
+    mouse_area(button)
+        .on_right_press(Message::OpenPinnedMenu { window, app_id })
+        .into()
+}
+
+/// True when a pinned app and a running window belong to the same app.
+fn pin_matches_task(pin: &PinnedApp, task: &TaskInfo) -> bool {
+    let app_id = task.app_id.trim();
+    if app_id.is_empty() {
+        return false;
+    }
+    pin.matches(app_id)
+        || pin
+            .desktop_id
+            .as_deref()
+            .is_some_and(|id| id.eq_ignore_ascii_case(app_id))
+}
+
+fn pin_for_task<'a>(pinned: &'a PinnedStore, task: &TaskInfo) -> Option<&'a PinnedApp> {
+    pinned.apps().iter().find(|pin| pin_matches_task(pin, task))
+}
+
+fn task_is_pinned(task: &TaskInfo, pinned: &PinnedStore) -> bool {
+    pin_for_task(pinned, task).is_some()
+}
+
 /// Actions available in the task context menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TaskMenuAction {
@@ -1067,24 +1418,34 @@ fn task_menu_actions(task: &TaskInfo) -> Vec<TaskMenuAction> {
     actions
 }
 
+fn window_menu_items(task: &TaskInfo) -> Vec<MenuItem> {
+    task_menu_actions(task)
+        .into_iter()
+        .map(|action| MenuItem {
+            label: action.label(),
+            icon: action.icon(),
+            message: action.message(task.id),
+        })
+        .collect()
+}
+
 fn task_menu_height(action_count: usize) -> u32 {
     (TASK_MENU_PADDING * 2.0 + TASK_MENU_ITEM_HEIGHT * action_count as f32).round() as u32
 }
 
 fn task_menu_item(
-    action: TaskMenuAction,
-    task: u64,
+    item: &MenuItem,
     foreground: Color,
     menu_background: Color,
 ) -> Element<'static, Message> {
-    let icon = canvas(MenuIcon::new(action.icon(), foreground, menu_background))
+    let icon = canvas(MenuIcon::new(item.icon, foreground, menu_background))
         .width(Length::Fixed(MENU_ICON_SIZE))
         .height(Length::Fixed(MENU_ICON_SIZE));
     let content = widget::row![
         container(icon)
             .width(Length::Fixed(18.0))
             .align_x(Alignment::Center),
-        text(action.label()).size(13).color(foreground),
+        text(item.label).size(13).color(foreground),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -1092,7 +1453,7 @@ fn task_menu_item(
         .width(Length::Fill)
         .height(Length::Fixed(TASK_MENU_ITEM_HEIGHT))
         .padding([0, 10])
-        .on_press(action.message(task))
+        .on_press(item.message.clone())
         .style(move |_theme: &Theme, status| button::Style {
             background: match status {
                 button::Status::Hovered => {
@@ -1455,5 +1816,28 @@ mod tests {
             task_menu_height(3),
             (TASK_MENU_PADDING * 2.0 + TASK_MENU_ITEM_HEIGHT * 3.0) as u32
         );
+    }
+
+    #[test]
+    fn pinned_app_matches_task_by_app_id_or_desktop_id() {
+        let pin = PinnedApp::new(
+            "qterminal",
+            Some("qterminal".to_string()),
+            Some("QTerminal".to_string()),
+        )
+        .expect("valid pin");
+        let mut running = task(1);
+        assert!(!pin_matches_task(&pin, &running));
+        running.app_id = "QTerminal".to_string();
+        assert!(pin_matches_task(&pin, &running));
+
+        let by_desktop_id =
+            PinnedApp::new("org.example.Terminal", Some("qterminal".to_string()), None)
+                .expect("valid pin");
+        running.app_id = "qterminal".to_string();
+        assert!(pin_matches_task(&by_desktop_id, &running));
+
+        running.app_id = String::new();
+        assert!(!pin_matches_task(&by_desktop_id, &running));
     }
 }

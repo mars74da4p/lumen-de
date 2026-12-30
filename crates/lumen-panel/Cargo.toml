@@ -17,6 +17,8 @@ iced_layershell = { version = "0.19.1", default-features = false }
 notify = "9"
 signal-hook = "0.3"
 smol = "2"
+serde = { version = "1.0", features = ["derive"] }
+toml = "1"
 
 # Wayland task list (wlr-foreign-toplevel-management). All four crates are
 # already in the dependency tree via iced_layershell / smithay-client-toolkit.

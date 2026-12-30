@@ -8,8 +8,8 @@
 |---|---|
 | Phase 0 — Bootstrap | завершена |
 | Phase 1 — Panel POC | завершена: POC, multi-output, fractional scale, 30-мин soak пройден |
-| Phase 2 — Window ops | в работе: задачи, столы, батарея, звук, сеть и зоны виджетов готовы |
-| Workspace | 9 крейтов собираются, 45 тестов проходят |
+| Phase 2 — Window ops | в работе: задачи, закреплённые приложения, столы, батарея, звук, сеть и зоны виджетов готовы |
+| Workspace | 9 крейтов собираются, 55 тестов проходят |
 | CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), статус — во вкладке Actions |
 | Публичный репозиторий | https://github.com/mars74da4p/lumen-de |
 
@@ -17,8 +17,8 @@
 
 - `cargo fmt --all -- --check` — без замечаний.
 - `cargo clippy --workspace --all-targets -- -D warnings` — без предупреждений.
-- `cargo test --workspace` — 45 тестов: `lumen-common` (3), `lumen-config` (6),
-  `lumen-panel` (30), `lumen-session` (6).
+- `cargo test --workspace` — 55 тестов: `lumen-common` (3), `lumen-config` (6),
+  `lumen-panel` (40), `lumen-session` (6).
 - `cargo build --release --workspace` — собирается; release-бинарники:
   `lumen-panel` ≈ 6.6 МБ (с `zbus` и иконками SVG/PNG), `lumen-session` ≈ 436 КБ, `lumen-ctl` ≈ 298 КБ,
   заглушки ≈ 279 КБ.
@@ -58,6 +58,16 @@
   Windows 10 (`xdg_popup` над панелью у курсора): «Свернуть», «Развернуть»,
   «Восстановить», «Закрыть» с иконками; состав пунктов зависит от состояния
   окна, меню закрывается после действия и при клике вне него.
+- Закрепление приложений на панели: контекстное меню задачи предлагает
+  «Закрепить на панели» (для закреплённой кнопки — «Открепить от панели»),
+  список хранится в `pinned.toml` рядом с активным `config.toml` и переживает
+  перезапуск панели. В покое закреплённое приложение показывает только значок
+  на кнопке 48 px; при запуске оно не дублируется, а разворачивается в общую
+  кнопку 200 px с иконкой и подписью окна. Несколько окон одного приложения
+  группируются: клик активирует/сворачивает группу, в меню есть «Закрыть все
+  окна». Запуск идёт через `.desktop` (`desktop.rs`: `Exec=`, field codes,
+  `Terminal=true`, `Path=`) с fallback на `app_id` как программу. Правый клик
+  по значку без окон открывает меню «Запустить» / «Открепить от панели».
 - Системные виджеты проверены в headless labwc с реальными сервисами: UPower
   (`DisplayDevice`: 97%, charging), NetworkManager (Wi-Fi, сила сигнала) и
   PipeWire (`wpctl`, 43%, обновления через `pactl subscribe`) — в трее справа
@@ -99,7 +109,7 @@ release в реальной labwc-сессии): RSS ≈ 12.7 МБ, release `lum
 | `lumen-common` | XDG-пути (`LumenPaths`), включая `state_home`/`state_dir`/`session_log()`, константы, `banner()`, хелперы |
 | `lumen-config` | `Config`, `PanelConfig`, `PanelPosition`, `WidgetsConfig`, `ClockConfig`, `Rgb`; загрузка TOML с лимитом 256 КиБ, ошибки без паник |
 | `lumen-ctl` | `doctor`, `version`, `help`; вывод в стиле `[ok]` / `[--]` / `[!!]` |
-| `lumen-panel` | layer-shell панель в стиле Windows 10 (знак Lumen, часы/дата, задачи с иконками приложений только активного рабочего стола, контекстное меню задачи «Свернуть/Развернуть/Восстановить/Закрыть», рабочие столы, сеть/звук/батарея с зелёной молнией при зарядке, зоны `[panel.widgets]`), панель на каждом выходе (`daemon` + `StartMode::AllScreens`), fractional scale, `--config`/`--check-config`, inotify hot reload + `SIGUSR1`, `lumen-launcher` по клику с reaper-потоком, задачи `wlr-foreign-toplevel-management` (клик — активация/сворачивание), столы `ext-workspace-v1` (клик — переключение), статус через UPower/NetworkManager/PipeWire (`zbus`, `wpctl`/`pactl`) |
+| `lumen-panel` | layer-shell панель в стиле Windows 10 (знак Lumen, часы/дата, задачи с иконками приложений только активного рабочего стола, контекстное меню задачи «Свернуть/Развернуть/Восстановить/Закрыть» и закрепление приложений в `pinned.toml`, рабочие столы, сеть/звук/батарея с зелёной молнией при зарядке, зоны `[panel.widgets]`), панель на каждом выходе (`daemon` + `StartMode::AllScreens`), fractional scale, `--config`/`--check-config`, inotify hot reload + `SIGUSR1`, `lumen-launcher` по клику с reaper-потоком, задачи `wlr-foreign-toplevel-management` (клик — активация/сворачивание), столы `ext-workspace-v1` (клик — переключение), статус через UPower/NetworkManager/PipeWire (`zbus`, `wpctl`/`pactl`) |
 | `lumen-launcher` | заглушка, Phase 3 |
 | `lumen-notifyd` | заглушка, Phase 4 |
 | `lumen-osd` | заглушка, Phase 4 |
@@ -442,6 +452,49 @@ release в реальной labwc-сессии): RSS ≈ 12.7 МБ, release `lum
 - Тесты: 45 (3 + 6 + 30 + 6); `./scripts/check.sh` зелёный.
 - Коммит `6779ebc` (`feat(panel): filter tasks by workspace and add context menu`),
   CI run `52728110193` — success (2m38s).
+- Обновлены `ROADMAP.md`, `docs/ARCHITECTURE.md`, `README.md`, `GUIDE.txt`.
+
+### 2026-12-30 — закрепление приложений на панели
+
+- **Хранилище и `.desktop`.** Добавлены `crates/lumen-panel/src/desktop.rs`
+  (чтение `[Desktop Entry]` из XDG-каталогов: `Type`, `Name`, `Exec`, `Icon`,
+  `StartupWMClass`, `Terminal`, `Path`, `Hidden`, `NoDisplay`; разбор `Exec=` с
+  кавычками/экранированием и field codes `%c`, `%k`, `%i`, `%f/%u/...`;
+  запуск с `Terminal=true` через `$TERMINAL -e` или `qterminal`; reaper-поток
+  для дочернего процесса) и `crates/lumen-panel/src/pinned.rs` (`PinnedApp`
+  `{app_id, desktop_id, name}`, `PinnedStore` с `pinned.toml` рядом с активным
+  `config.toml`, атомарная запись через временный файл, дедупликация без учёта
+  регистра). В `lumen-panel/Cargo.toml` добавлены `serde` и `toml`;
+  `app_icons.rs` переведён на общий `desktop.rs` (`resolve_with(app_id,
+  desktop_id)`).
+- **UI закреплённых приложений.** В контекстном меню задачи появился пункт
+  «Закрепить на панели» (`MenuIconKind::Pin`); у закреплённой кнопки —
+  «Открепить от панели» (`Unpin`), у значка без окон — «Запустить» (`Launch`) и
+  «Открепить от панели». Закреплённые приложения показываются в зоне `tasks`
+  перед обычными задачами и остаются видимыми на всех рабочих столах. В покое
+  это кнопка 48 px только с иконкой; при наличии окон приложения на активном
+  столе она разворачивается в кнопку 200 px с иконкой и подписью активного
+  (или первого) окна и нижней полоской (синяя — активна, приглушённая — просто
+  запущено). Окна с тем же `app_id`/`desktop_id` не создают отдельных кнопок
+  (нет дублей). Несколько окон группируются: клик по группе активирует окно
+  или сворачивает все окна группы (`Command::ActivateGroup` в `tasks.rs`),
+  правый клик даёт пункты окна + «Закрыть все окна» при нескольких окнах.
+- **Персистентность и проверка.** Проверено в живой сессии labwc (release):
+  «Закрепить на панели» в меню задачи (4 пункта, popup 190×144), запись
+  `pinned.toml`; после сворачивания окна кнопка остаётся с подписью; при
+  переходе на стол 2 закреплённый qterminal показывается только значком 48 px;
+  клик по значку запускает qterminal через `.desktop`, кнопка разворачивается в
+  кнопку 200 px с подписью без дубликата; «Закрыть» из меню закрывает окно, значок
+  возвращается к 48 px; меню значка без окон — «Запустить» / «Открепить от
+  панели»; после перезапуска панели закрепление сохраняется (`pinned.toml`
+  читается при старте); «Открепить от панели» возвращает обычную кнопку задачи.
+  Тестовые закрепления после проверки сняты, `pinned.toml` в тестовом каталоге
+  удалён, исходное окно qterminal восстановлено.
+- **Перетаскивание с рабочего стола** появится позже вместе с собственным
+  сервисом обоев/рабочего стола; хранилище `PinnedStore` и формат `PinnedApp`
+  уже рассчитаны на добавление приложения по `desktop_id`.
+- Тесты: 55 (3 + 6 + 40 + 6); `./scripts/check.sh` зелёный. Release
+  `lumen-panel` ≈ 6.6 МБ (6 968 520 байт), RSS в живой сессии ≈ 12.9 МБ.
 - Обновлены `ROADMAP.md`, `docs/ARCHITECTURE.md`, `README.md`, `GUIDE.txt`.
 
 ## Как продолжать работу

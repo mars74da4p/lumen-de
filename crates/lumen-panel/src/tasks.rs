@@ -41,10 +41,13 @@ pub struct TaskInfo {
 }
 
 /// Commands sent from the UI to the Wayland task-list thread.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     /// Activate a task, or minimize it if it is already active.
     Activate(u64),
+    /// Activate one task of a grouped app, or minimize the whole group when
+    /// one of its windows is already active.
+    ActivateGroup(Vec<u64>),
     /// Minimize all visible windows, or restore the windows hidden by the
     /// previous show-desktop action.
     ToggleShowDesktop,
@@ -165,6 +168,41 @@ impl WaylandState {
                     }
                     if let Some(seat) = &self.seat {
                         task.handle.activate(seat);
+                    }
+                }
+                let _ = self.connection.flush();
+            }
+            Command::ActivateGroup(ids) => {
+                self.show_desktop_saved.clear();
+                let group: Vec<&Task> = self
+                    .tasks
+                    .iter()
+                    .filter(|task| ids.contains(&task.info.id))
+                    .collect();
+                if group.is_empty() {
+                    return;
+                }
+                if group
+                    .iter()
+                    .any(|task| task.info.active && !task.info.minimized)
+                {
+                    for task in &group {
+                        if !task.info.minimized {
+                            task.handle.set_minimized();
+                        }
+                    }
+                } else {
+                    let target = group
+                        .iter()
+                        .find(|task| !task.info.minimized)
+                        .or_else(|| group.first());
+                    if let Some(task) = target {
+                        if task.info.minimized {
+                            task.handle.unset_minimized();
+                        }
+                        if let Some(seat) = &self.seat {
+                            task.handle.activate(seat);
+                        }
                     }
                 }
                 let _ = self.connection.flush();
