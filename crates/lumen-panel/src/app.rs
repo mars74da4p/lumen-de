@@ -348,6 +348,7 @@ impl Panel {
                                 background,
                             ),
                             None,
+                            0.0,
                             foreground,
                         ));
                     }
@@ -365,6 +366,7 @@ impl Panel {
                                 background,
                             ),
                             label,
+                            VOLUME_LABEL_WIDTH,
                             foreground,
                         ));
                     }
@@ -381,6 +383,7 @@ impl Panel {
                                 background,
                             ),
                             Some(format!("{}%", battery.percent)),
+                            BATTERY_LABEL_WIDTH,
                             foreground,
                         ));
                     }
@@ -442,6 +445,12 @@ const TASK_LABEL_MAX_CHARS: usize = 20;
 const TASK_ICON_SIZE: f32 = 16.0;
 const WORKSPACE_BUTTON_WIDTH: f32 = 28.0;
 const WORKSPACE_LABEL_MAX_CHARS: usize = 3;
+/// Fixed width of the battery percentage slot (fits `100%`), so the tray
+/// icons do not shift when the charge crosses 99/100%.
+const BATTERY_LABEL_WIDTH: f32 = 32.0;
+/// Fixed width of the volume percentage slot (fits `99%`), so the tray
+/// icons do not shift when the volume changes digit count.
+const VOLUME_LABEL_WIDTH: f32 = 25.0;
 
 /// Subscription key carrying the task-list receiver without hashing the channel.
 struct TasksSubscription {
@@ -723,11 +732,16 @@ fn zone_divider() -> Element<'static, Message> {
 fn status_pill<'a>(
     icon: Element<'a, Message>,
     label: Option<String>,
+    label_width: f32,
     foreground: Color,
 ) -> Element<'a, Message> {
     let mut content = widget::row![icon].spacing(5).align_y(Alignment::Center);
     if let Some(label) = label {
-        content = content.push(text(label).size(12).color(foreground));
+        content = content.push(
+            container(text(label).size(12).color(foreground))
+                .width(Length::Fixed(label_width))
+                .align_x(Alignment::Start),
+        );
     }
     container(content)
         .padding([0, 4])

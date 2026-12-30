@@ -81,6 +81,11 @@ impl<Message> canvas::Program<Message> for StatusIcon {
         let offset = Point::new((bounds.width - size) / 2.0, (bounds.height - size) / 2.0);
         let p = |x: f32, y: f32| Point::new(offset.x + x * scale, offset.y + y * scale);
         let mut frame = Frame::new(renderer, bounds.size());
+        // Transparent full-bounds fill: iced's tiny-skia damage tracking uses
+        // path bounds for strokes without the stroke width, so a moved icon
+        // could leave stale edge pixels behind. A primitive covering the whole
+        // canvas makes the damage region include the old and new icon bounds.
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), Color::TRANSPARENT);
         let stroke = Stroke {
             width: 1.3 * scale,
             style: self.color.into(),
@@ -159,20 +164,37 @@ impl<Message> canvas::Program<Message> for StatusIcon {
             }
             IconKind::Network { kind, strength } => match kind {
                 NetworkKind::Wifi => {
+                    // Always draw the full three-arc glyph so the icon keeps
+                    // the same size and vertical alignment as the neighbouring
+                    // status icons; weaker signal dims the outer arcs.
                     let arcs = wifi_arc_count(strength);
-                    for index in 0..arcs {
-                        let radius = (2.5 + index as f32 * 2.6) * scale;
+                    let center = p(8.0, 11.2);
+                    let radii = [2.5_f32, 4.55, 6.6];
+                    for (index, radius) in radii.into_iter().enumerate() {
                         let arc = Path::new(|builder| {
                             builder.arc(path::Arc {
-                                center: p(8.0, 12.2),
-                                radius,
+                                center,
+                                radius: radius * scale,
                                 start_angle: Radians(1.25 * PI),
                                 end_angle: Radians(1.75 * PI),
                             });
                         });
-                        frame.stroke(&arc, stroke);
+                        let active = index < arcs;
+                        let arc_stroke = Stroke {
+                            style: if active {
+                                self.color.into()
+                            } else {
+                                Color {
+                                    a: self.color.a * 0.35,
+                                    ..self.color
+                                }
+                                .into()
+                            },
+                            ..stroke
+                        };
+                        frame.stroke(&arc, arc_stroke);
                     }
-                    frame.fill(&Path::circle(p(8.0, 12.2), 1.1 * scale), self.color);
+                    frame.fill(&Path::circle(center, 1.25 * scale), self.color);
                 }
                 NetworkKind::Ethernet | NetworkKind::Other => {
                     let screen = Path::rectangle(p(1.6, 3.2), Size::new(12.8 * scale, 8.2 * scale));
@@ -229,6 +251,7 @@ impl<Message> canvas::Program<Message> for AppPlaceholder {
         let offset = Point::new((bounds.width - size) / 2.0, (bounds.height - size) / 2.0);
         let p = |x: f32, y: f32| Point::new(offset.x + x * scale, offset.y + y * scale);
         let mut frame = Frame::new(renderer, bounds.size());
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), Color::TRANSPARENT);
         let window = Path::new(|builder| {
             builder.rounded_rectangle(
                 p(2.2, 2.6),
