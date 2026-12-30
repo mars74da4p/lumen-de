@@ -262,7 +262,9 @@ struct IconPress {
 struct EmptyPress {
     unit: Id,
     start: (f32, f32),
-    ctrl: bool,
+    /// Selection that existed before the rubber band started. Ctrl+band adds
+    /// to it; a plain band replaces it with the icons currently intersected.
+    base_selection: Vec<usize>,
 }
 
 enum ActivePress {
@@ -752,6 +754,7 @@ impl Desktop {
             && selection.unit == unit
         {
             selection.current = (x, y);
+            self.update_selection_preview(unit);
             redraw = true;
         }
         if self.hovered_index(unit) != old_hover_index {
@@ -782,6 +785,34 @@ impl Desktop {
                 .selection_box
                 .as_ref()
                 .is_some_and(|selection| selection.unit == unit)
+    }
+
+    /// Updates the selection while a rubber band is being dragged so icons
+    /// pick up their blue selection frames immediately, not only on release.
+    fn update_selection_preview(&mut self, unit: Id) -> bool {
+        let Some(selection) = self
+            .selection_box
+            .as_ref()
+            .filter(|selection| selection.unit == unit)
+        else {
+            return false;
+        };
+        let (start, current, base) = match self.press.as_ref() {
+            Some(ActivePress::Empty(press)) if press.unit == unit => (
+                selection.start,
+                selection.current,
+                press.base_selection.as_slice(),
+            ),
+            _ => return false,
+        };
+        let rows = self.rows_for_unit(unit);
+        let (_, rects) = self.layout_for(rows);
+        let next = selection_result(&rects, start, current, base);
+        if self.selection == next {
+            return false;
+        }
+        self.selection = next;
+        true
     }
 
     fn pointer_press(&mut self, unit: Id, button: u32, time: u32) -> bool {
@@ -851,10 +882,11 @@ impl Desktop {
                     if !ctrl {
                         self.selection.clear();
                     }
+                    let base_selection = self.selection.clone();
                     self.press = Some(ActivePress::Empty(EmptyPress {
                         unit,
                         start: pos,
-                        ctrl,
+                        base_selection,
                     }));
                     self.drag = None;
                     self.selection_box = None;
@@ -960,16 +992,12 @@ impl Desktop {
                     if selection.unit == unit {
                         let rows = self.rows_for_unit(unit);
                         let (_, rects) = self.layout_for(rows);
-                        let picked = selection_in_rect(&rects, selection.start, selection.current);
-                        if press.ctrl {
-                            for index in picked {
-                                if !self.is_selected(index) {
-                                    self.selection.push(index);
-                                }
-                            }
-                        } else {
-                            self.selection = picked;
-                        }
+                        self.selection = selection_result(
+                            &rects,
+                            selection.start,
+                            selection.current,
+                            &press.base_selection,
+                        );
                     }
                 }
                 self.last_click = None;
@@ -2226,6 +2254,23 @@ fn hit_test_rects(rects: &[(f32, f32, f32, f32)], x: f32, y: f32) -> Option<usiz
         .position(|&(rx, ry, rw, rh)| x >= rx && x < rx + rw && y >= ry && y < ry + rh)
 }
 
+fn selection_result(
+    rects: &[(f32, f32, f32, f32)],
+    start: (f32, f32),
+    current: (f32, f32),
+    base: &[usize],
+) -> Vec<usize> {
+    let mut result = base.to_vec();
+    for index in selection_in_rect(rects, start, current) {
+        if !result.contains(&index) {
+            result.push(index);
+        }
+    }
+    result.sort_unstable();
+    result.dedup();
+    result
+}
+
 fn selection_in_rect(
     rects: &[(f32, f32, f32, f32)],
     start: (f32, f32),
@@ -2510,6 +2555,33 @@ mod tests {
         assert_eq!(picked, vec![0, 1]);
         let picked = selection_in_rect(&rects, (500.0, 500.0), (510.0, 510.0));
         assert!(picked.is_empty());
+    }
+
+    #[test]
+    fn live_selection_preview_merges_base_and_current_band() {
+        let rects: Vec<_> = [(0, 0), (1, 0), (2, 0)]
+            .into_iter()
+            .map(|(c, r)| cell_rect(c, r))
+            .collect();
+        // A plain band replaces the selection with what it currently covers.
+        assert_eq!(
+            selection_result(&rects, (90.0, 5.0), (190.0, 90.0), &[]),
+            vec![0, 1]
+        );
+        assert_eq!(
+            selection_result(&rects, (0.0, 0.0), (20.0, 20.0), &[]),
+            vec![0]
+        );
+        // Ctrl+band keeps the pre-existing selection and adds covered icons.
+        assert_eq!(
+            selection_result(&rects, (90.0, 5.0), (190.0, 90.0), &[2]),
+            vec![0, 1, 2]
+        );
+        // Shrinking the band drops icons it no longer covers.
+        assert_eq!(
+            selection_result(&rects, (90.0, 5.0), (100.0, 90.0), &[2]),
+            vec![0, 2]
+        );
     }
 
     #[test]
