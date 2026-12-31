@@ -88,6 +88,13 @@ pub enum Message {
     PanelPointerPressed {
         /// Surface that received the press.
         window: iced::window::Id,
+        /// Whether the left button was pressed.
+        left: bool,
+    },
+    /// The left pointer button was released on a panel surface.
+    PointerReleased {
+        /// Surface that received the release.
+        window: iced::window::Id,
     },
     /// Restore a minimized or maximized task from its context menu.
     RestoreTask(u64),
@@ -139,6 +146,51 @@ struct TaskMenu {
     items: Vec<MenuItem>,
 }
 
+/// A taskbar button that can be dragged to a new position.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DragItem {
+    /// A pinned application, keyed by its application id.
+    Pinned(String),
+    /// An unpinned running task, keyed by its toplevel id.
+    Task(u64),
+}
+
+/// Group of taskbar buttons that share an order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DragGroup {
+    Pinned,
+    Task,
+}
+
+/// Positioned taskbar button used for pointer hit-testing.
+#[derive(Debug, Clone)]
+struct PanelSlot {
+    group: DragGroup,
+    /// Index inside the pinned list or the ordered unpinned task list.
+    index: usize,
+    /// Horizontal bounds on the panel surface.
+    x: f32,
+    width: f32,
+    /// The item occupying this slot.
+    item: DragItem,
+}
+
+/// In-progress taskbar drag gesture.
+#[derive(Debug, Clone)]
+struct PanelDrag {
+    item: DragItem,
+    window: iced::window::Id,
+    start_x: f32,
+    current_x: f32,
+    /// Becomes `true` after the pointer moves past the drag threshold.
+    active: bool,
+}
+
+/// Distance in logical pixels before a press turns into a drag.
+const DRAG_THRESHOLD: f32 = 8.0;
+/// Width of the Start button in the panel.
+const START_BUTTON_WIDTH: f32 = MARK_SIZE + 32.0;
+
 /// Panel state.
 pub struct Panel {
     config: Config,
@@ -150,6 +202,8 @@ pub struct Panel {
     windows: Vec<iced::window::Id>,
     tasks_handle: TasksHandle,
     tasks: Vec<TaskInfo>,
+    /// User-defined order of unpinned running tasks on the panel.
+    task_order: Vec<u64>,
     pinned: PinnedStore,
     /// Workspace each task belongs to, tracked from creation and activation
     /// (wlr-foreign-toplevel does not report the workspace directly).
@@ -161,6 +215,10 @@ pub struct Panel {
     /// The right press that opened `menu` also reaches `PanelPointerPressed`;
     /// skip that one press so the fresh menu is not closed immediately.
     skip_menu_close: bool,
+    /// Active or pending taskbar drag gesture.
+    drag: Option<PanelDrag>,
+    /// Ignore a button activation released right after a drag.
+    suppress_click: bool,
     workspace_sync_scheduled: bool,
     status_handle: StatusHandle,
     battery: Option<BatteryInfo>,
@@ -194,6 +252,7 @@ impl Panel {
             windows: Vec::new(),
             tasks_handle: TasksHandle::spawn(),
             tasks: Vec::new(),
+            task_order: Vec::new(),
             pinned,
             task_workspaces: HashMap::new(),
             workspaces_handle: WorkspacesHandle::spawn(),
@@ -201,6 +260,8 @@ impl Panel {
             cursor: HashMap::new(),
             menu: None,
             skip_menu_close: false,
+            drag: None,
+            suppress_click: false,
             workspace_sync_scheduled: false,
             status_handle: StatusHandle::spawn(),
             battery: None,
@@ -235,7 +296,7 @@ impl Panel {
             Message::ConfigChanged => self.reload_config(),
             Message::PinnedChanged => self.reload_pinned(),
             Message::Launch => {
-                match ProcessCommand::new("lumen-launcher").spawn() {
+                match spawn_launcher() {
                     Ok(mut child) => {
                         // Reap the child so short-lived launchers do not stay
                         // around as zombies.
@@ -272,6 +333,8 @@ impl Panel {
                     }
                 }
                 self.tasks = tasks;
+                let live: HashSet<u64> = self.tasks.iter().map(|task| task.id).collect();
+                self.task_order.retain(|id| live.contains(id));
                 self.prune_task_workspaces();
                 self.reconcile_task_workspaces(false);
                 let menu_missing = self.menu.as_ref().is_some_and(|menu| match &menu.target {
@@ -286,16 +349,31 @@ impl Panel {
                 }
             }
             Message::ActivateTask(id) => {
+                if self.suppress_click {
+                    return Task::none();
+                }
                 self.tasks_handle.send(TaskCommand::Activate(id));
                 Task::none()
             }
             Message::CursorMoved { window, position } => {
                 self.cursor.insert(window, position);
+                if let Some(drag) = &mut self.drag
+                    && drag.window == window
+                {
+                    drag.current_x = position.x;
+                    if !drag.active && (position.x - drag.start_x).abs() >= DRAG_THRESHOLD {
+                        drag.active = true;
+                        self.suppress_click = true;
+                    }
+                }
                 Task::none()
             }
             Message::OpenTaskMenu { window, task } => self.open_task_menu(window, task),
             Message::OpenPinnedMenu { window, app_id } => self.open_pinned_menu(window, app_id),
             Message::ActivatePinned(app_id) => {
+                if self.suppress_click {
+                    return Task::none();
+                }
                 self.activate_pinned(&app_id);
                 Task::none()
             }
@@ -317,15 +395,45 @@ impl Panel {
                 }
                 self.close_task_menu()
             }
-            Message::PanelPointerPressed { window } => {
-                if self.skip_menu_close {
+            Message::PanelPointerPressed { window, left } => {
+                let task = if self.skip_menu_close {
                     self.skip_menu_close = false;
                     Task::none()
                 } else if self.menu.as_ref().is_some_and(|menu| menu.window != window) {
                     self.close_task_menu()
                 } else {
                     Task::none()
+                };
+                if left {
+                    self.suppress_click = false;
+                    if self.menu.is_none()
+                        && let Some(position) = self.cursor.get(&window).copied()
+                        && let Some(slot) = self.slot_at(position.x, position.y)
+                    {
+                        self.drag = Some(PanelDrag {
+                            item: slot.item,
+                            window,
+                            start_x: position.x,
+                            current_x: position.x,
+                            active: false,
+                        });
+                    }
                 }
+                task
+            }
+            Message::PointerReleased { window } => {
+                if let Some(drag) = self.drag.take()
+                    && drag.window == window
+                    && drag.active
+                {
+                    self.suppress_click = true;
+                    let x = self
+                        .cursor
+                        .get(&window)
+                        .map_or(drag.current_x, |point| point.x);
+                    self.finish_drag(&drag, x);
+                }
+                Task::none()
             }
             Message::RestoreTask(id) => {
                 if let Some(task) = self.tasks.iter().find(|task| task.id == id) {
@@ -434,6 +542,166 @@ impl Panel {
         match self.menu.take() {
             Some(menu) => Task::done(Message::RemoveWindow(menu.window)),
             None => Task::none(),
+        }
+    }
+
+    /// Tasks on the active workspace, in compositor order.
+    fn visible_tasks(&self) -> Vec<&TaskInfo> {
+        let active = self.active_workspace();
+        self.tasks
+            .iter()
+            .filter(|task| task_on_active_workspace(task.id, active, &self.task_workspaces))
+            .collect()
+    }
+
+    /// Visible unpinned tasks in the panel's user-defined order, followed by
+    /// newly opened windows in compositor order.
+    fn ordered_unpinned<'a>(&'a self, visible: &[&'a TaskInfo]) -> Vec<&'a TaskInfo> {
+        let mut ordered: Vec<&TaskInfo> = Vec::new();
+        for id in &self.task_order {
+            if let Some(task) = visible
+                .iter()
+                .copied()
+                .find(|task| task.id == *id && !task_is_pinned(task, &self.pinned))
+            {
+                ordered.push(task);
+            }
+        }
+        for task in visible {
+            if !task_is_pinned(task, &self.pinned)
+                && !ordered.iter().any(|known| known.id == task.id)
+            {
+                ordered.push(task);
+            }
+        }
+        ordered
+    }
+
+    /// Horizontal offset of the task button row inside the left panel zone.
+    fn tasks_zone_x(&self) -> Option<f32> {
+        let mut x = 0.0_f32;
+        let mut rendered_workspaces = false;
+        for name in &self.config.panel.widgets.left {
+            match name.as_str() {
+                "launcher" => x += START_BUTTON_WIDTH,
+                "workspaces" => {
+                    if !self.workspaces.is_empty() {
+                        rendered_workspaces = true;
+                        x += self.workspaces.len() as f32 * WORKSPACE_BUTTON_WIDTH;
+                    }
+                }
+                "tasks" => {
+                    let has_unpinned = self
+                        .visible_tasks()
+                        .iter()
+                        .any(|task| !task_is_pinned(task, &self.pinned));
+                    let has_items = !self.pinned.apps().is_empty() || has_unpinned;
+                    if rendered_workspaces && has_items {
+                        x += 20.0;
+                    }
+                    return Some(x);
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// Positioned taskbar buttons in the same order as the rendered row.
+    fn task_slots(&self) -> Vec<PanelSlot> {
+        let Some(origin) = self.tasks_zone_x() else {
+            return Vec::new();
+        };
+        let visible = self.visible_tasks();
+        let unpinned = self.ordered_unpinned(&visible);
+        let mut slots = Vec::with_capacity(self.pinned.apps().len() + unpinned.len());
+        let mut x = origin;
+        for (index, pin) in self.pinned.apps().iter().enumerate() {
+            let running = visible.iter().any(|task| pin_matches_task(pin, task));
+            let width = if running {
+                TASK_BUTTON_WIDTH
+            } else {
+                PINNED_BUTTON_WIDTH
+            };
+            slots.push(PanelSlot {
+                group: DragGroup::Pinned,
+                index,
+                x,
+                width,
+                item: DragItem::Pinned(pin.app_id.clone()),
+            });
+            x += width;
+        }
+        for (index, task) in unpinned.iter().enumerate() {
+            slots.push(PanelSlot {
+                group: DragGroup::Task,
+                index,
+                x,
+                width: TASK_BUTTON_WIDTH,
+                item: DragItem::Task(task.id),
+            });
+            x += TASK_BUTTON_WIDTH;
+        }
+        slots
+    }
+
+    fn slot_at(&self, x: f32, y: f32) -> Option<PanelSlot> {
+        if !(0.0..=self.config.panel.height as f32).contains(&y) {
+            return None;
+        }
+        self.task_slots()
+            .into_iter()
+            .find(|slot| x >= slot.x && x < slot.x + slot.width)
+    }
+
+    /// Taskbar button under the dragged pointer of the same kind.
+    fn drop_target(&self, drag: &PanelDrag) -> Option<PanelSlot> {
+        let slot = self.slot_at(drag.current_x, self.config.panel.height as f32 / 2.0)?;
+        if slot.group
+            != match drag.item {
+                DragItem::Pinned(_) => DragGroup::Pinned,
+                DragItem::Task(_) => DragGroup::Task,
+            }
+            || slot.item == drag.item
+        {
+            return None;
+        }
+        Some(slot)
+    }
+
+    fn finish_drag(&mut self, drag: &PanelDrag, x: f32) {
+        let Some(slot) = self.slot_at(x, self.config.panel.height as f32 / 2.0) else {
+            return;
+        };
+        match (&drag.item, slot.group) {
+            (DragItem::Pinned(app_id), DragGroup::Pinned) => {
+                if self.pinned.move_app(app_id, slot.index)
+                    && let Err(err) = self.pinned.save()
+                {
+                    eprintln!(
+                        "[lumen-panel] failed to save {}: {err}",
+                        self.pinned.path().display()
+                    );
+                }
+            }
+            (DragItem::Task(task_id), DragGroup::Task) => {
+                let visible = self.visible_tasks();
+                let mut ids: Vec<u64> = self
+                    .ordered_unpinned(&visible)
+                    .into_iter()
+                    .map(|task| task.id)
+                    .collect();
+                let Some(from) = ids.iter().position(|id| id == task_id) else {
+                    return;
+                };
+                let to = slot.index.min(ids.len().saturating_sub(1));
+                if from != to {
+                    let id = ids.remove(from);
+                    ids.insert(to, id);
+                    self.task_order = ids;
+                }
+            }
+            _ => {}
         }
     }
 
@@ -862,16 +1130,16 @@ impl Panel {
                             )
                         })
                         .collect();
-                    let unpinned: Vec<&TaskInfo> = visible
-                        .iter()
-                        .copied()
-                        .filter(|task| !task_is_pinned(task, &self.pinned))
-                        .collect();
+                    let unpinned = self.ordered_unpinned(&visible);
                     if rendered_workspaces
                         && (!self.pinned.apps().is_empty() || !unpinned.is_empty())
                     {
                         row = row.push(zone_divider());
                     }
+                    let drag = self.drag.as_ref().filter(|drag| drag.active);
+                    let drop_item = drag
+                        .and_then(|drag| self.drop_target(drag))
+                        .map(|slot| slot.item);
                     for pin in self.pinned.apps() {
                         let pin_tasks: Vec<&TaskInfo> = visible
                             .iter()
@@ -882,8 +1150,17 @@ impl Panel {
                             .app_icons
                             .get(&pin.app_id)
                             .and_then(|icon| icon.as_ref());
+                        let item = DragItem::Pinned(pin.app_id.clone());
                         row = row.push(pinned_button(
-                            window, pin, &pin_tasks, icon, foreground, accent,
+                            window,
+                            pin,
+                            &pin_tasks,
+                            icon,
+                            foreground,
+                            accent,
+                            drag.is_none(),
+                            drag.is_some_and(|drag| drag.item == item),
+                            drop_item.as_ref() == Some(&item),
                         ));
                     }
                     for task in unpinned {
@@ -891,7 +1168,17 @@ impl Panel {
                             .app_icons
                             .get(&task.app_id)
                             .and_then(|icon| icon.as_ref());
-                        row = row.push(task_button(window, task, icon, foreground, accent));
+                        let item = DragItem::Task(task.id);
+                        row = row.push(task_button(
+                            window,
+                            task,
+                            icon,
+                            foreground,
+                            accent,
+                            drag.is_none(),
+                            drag.is_some_and(|drag| drag.item == item),
+                            drop_item.as_ref() == Some(&item),
+                        ));
                     }
                 }
                 "clock" => row = row.push(self.clock_widget(foreground, clock_align)),
@@ -1163,12 +1450,46 @@ fn start_button(accent: Color, foreground: Color) -> Element<'static, Message> {
         .into()
 }
 
+/// Spawns `lumen-launcher` from `PATH`, falling back to the per-user install
+/// location and the directory of the running panel binary. Layer-shell
+/// compositors often start the panel with a minimal `PATH`.
+fn spawn_launcher() -> std::io::Result<std::process::Child> {
+    match ProcessCommand::new("lumen-launcher").spawn() {
+        Ok(child) => Ok(child),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let mut candidates = Vec::new();
+            if let Some(home) = std::env::var_os("HOME") {
+                candidates.push(PathBuf::from(home).join(".local/bin/lumen-launcher"));
+            }
+            if let Ok(exe) = std::env::current_exe()
+                && let Some(dir) = exe.parent()
+            {
+                candidates.push(dir.join("lumen-launcher"));
+            }
+            let mut last_err = err;
+            for candidate in candidates {
+                if !candidate.is_file() {
+                    continue;
+                }
+                match ProcessCommand::new(&candidate).spawn() {
+                    Ok(child) => return Ok(child),
+                    Err(err) => last_err = err,
+                }
+            }
+            Err(last_err)
+        }
+        Err(err) => Err(err),
+    }
+}
+
 fn bar_button_style(
     active: bool,
     foreground: Color,
+    dragged: bool,
+    drop_target: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style + Copy {
     move |_theme: &Theme, status| {
-        let alpha = match status {
+        let mut alpha: f32 = match status {
             button::Status::Hovered => {
                 if active {
                     0.22
@@ -1191,14 +1512,24 @@ fn bar_button_style(
                 }
             }
         };
+        if dragged {
+            alpha = alpha.max(0.30);
+        }
+        if drop_target {
+            alpha = alpha.max(0.40);
+        }
         let background =
             (alpha > 0.0).then_some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, alpha)));
         button::Style {
             background,
             text_color: foreground,
             border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
+                color: if drop_target {
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.65)
+                } else {
+                    Color::TRANSPARENT
+                },
+                width: if drop_target { 1.0 } else { 0.0 },
                 radius: 0.0.into(),
             },
             shadow: Shadow::default(),
@@ -1291,16 +1622,20 @@ fn workspace_button(
         .height(Length::Fill)
         .padding([0, 0])
         .on_press(Message::ActivateWorkspace(id))
-        .style(bar_button_style(false, foreground))
+        .style(bar_button_style(false, foreground, false, false))
         .into()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn task_button(
     window: iced::window::Id,
     task: &TaskInfo,
     icon: Option<&AppIcon>,
     foreground: Color,
     accent: Color,
+    interactive: bool,
+    dragged: bool,
+    drop_target: bool,
 ) -> Element<'static, Message> {
     let active = task.active && !task.minimized;
     let label_color = if task.minimized && !active {
@@ -1335,8 +1670,8 @@ fn task_button(
         .width(Length::Fixed(TASK_BUTTON_WIDTH))
         .height(Length::Fill)
         .padding([0, 10])
-        .on_press(Message::ActivateTask(id))
-        .style(bar_button_style(active, foreground));
+        .on_press_maybe(interactive.then_some(Message::ActivateTask(id)))
+        .style(bar_button_style(active, foreground, dragged, drop_target));
     mouse_area(task_button)
         .on_right_press(Message::OpenTaskMenu { window, task: id })
         .into()
@@ -1344,6 +1679,7 @@ fn task_button(
 
 /// Renders a pinned application: icon-only while idle, expanding into a
 /// labelled running button when the app has windows on the active workspace.
+#[allow(clippy::too_many_arguments)]
 fn pinned_button(
     window: iced::window::Id,
     pin: &PinnedApp,
@@ -1351,6 +1687,9 @@ fn pinned_button(
     icon: Option<&AppIcon>,
     foreground: Color,
     accent: Color,
+    interactive: bool,
+    dragged: bool,
+    drop_target: bool,
 ) -> Element<'static, Message> {
     let app_id = pin.app_id.clone();
     let running = !tasks.is_empty();
@@ -1365,8 +1704,8 @@ fn pinned_button(
             .width(Length::Fixed(PINNED_BUTTON_WIDTH))
             .height(Length::Fill)
             .padding([0, 0])
-            .on_press(Message::ActivatePinned(app_id.clone()))
-            .style(bar_button_style(false, foreground));
+            .on_press_maybe(interactive.then_some(Message::ActivatePinned(app_id.clone())))
+            .style(bar_button_style(false, foreground, dragged, drop_target));
         return mouse_area(button)
             .on_right_press(Message::OpenPinnedMenu { window, app_id })
             .into();
@@ -1416,8 +1755,8 @@ fn pinned_button(
         .width(Length::Fixed(TASK_BUTTON_WIDTH))
         .height(Length::Fill)
         .padding([0, 10])
-        .on_press(Message::ActivatePinned(app_id.clone()))
-        .style(bar_button_style(active, foreground));
+        .on_press_maybe(interactive.then_some(Message::ActivatePinned(app_id.clone())))
+        .style(bar_button_style(active, foreground, dragged, drop_target));
     mouse_area(button)
         .on_right_press(Message::OpenPinnedMenu { window, app_id })
         .into()
@@ -1676,7 +2015,7 @@ fn media_button(
         .padding(0)
         .height(Length::Fill)
         .on_press(Message::ToggleMedia)
-        .style(bar_button_style(false, foreground))
+        .style(bar_button_style(false, foreground, false, false))
         .into()
 }
 
@@ -1741,8 +2080,14 @@ fn window_event(
         iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
             Some(Message::CursorMoved { window, position })
         }
-        iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_)) => {
-            Some(Message::PanelPointerPressed { window })
+        iced::Event::Mouse(iced::mouse::Event::ButtonPressed(button)) => {
+            Some(Message::PanelPointerPressed {
+                window,
+                left: matches!(button, iced::mouse::Button::Left),
+            })
+        }
+        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
+            Some(Message::PointerReleased { window })
         }
         _ => None,
     }

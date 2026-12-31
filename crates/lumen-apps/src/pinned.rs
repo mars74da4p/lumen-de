@@ -128,6 +128,24 @@ impl PinnedStore {
         self.apps.len() != before
     }
 
+    /// Moves a pinned application to `index` (clamped to the list bounds).
+    /// Returns `true` when the order changed.
+    pub fn move_app(&mut self, app_id: &str, index: usize) -> bool {
+        let Some(from) = self.apps.iter().position(|app| app.matches(app_id)) else {
+            return false;
+        };
+        if self.apps.len() < 2 {
+            return false;
+        }
+        let to = index.min(self.apps.len() - 1);
+        if from == to {
+            return false;
+        }
+        let app = self.apps.remove(from);
+        self.apps.insert(to, app);
+        true
+    }
+
     /// Writes the pinned list atomically next to the config file.
     pub fn save(&self) -> Result<(), String> {
         let file = PinnedFile {
@@ -240,6 +258,29 @@ mod tests {
 
         let missing = PinnedStore::load(PathBuf::from("/tmp/lumen-pinned-does-not-exist.toml"));
         assert!(missing.apps().is_empty());
+    }
+
+    #[test]
+    fn move_app_reorders_and_clamps_index() {
+        let mut store = PinnedStore {
+            path: PathBuf::from("/tmp/unused-pinned.toml"),
+            apps: vec![
+                PinnedApp::new("a", None, None).expect("a"),
+                PinnedApp::new("b", None, None).expect("b"),
+                PinnedApp::new("c", None, None).expect("c"),
+            ],
+        };
+        assert!(store.move_app("a", 2));
+        let ids: Vec<&str> = store.apps().iter().map(|app| app.app_id.as_str()).collect();
+        assert_eq!(ids, ["b", "c", "a"]);
+        assert!(store.move_app("c", 0));
+        let ids: Vec<&str> = store.apps().iter().map(|app| app.app_id.as_str()).collect();
+        assert_eq!(ids, ["c", "b", "a"]);
+        assert!(!store.move_app("c", 0));
+        assert!(!store.move_app("missing", 1));
+        assert!(store.move_app("c", 99));
+        let ids: Vec<&str> = store.apps().iter().map(|app| app.app_id.as_str()).collect();
+        assert_eq!(ids, ["b", "a", "c"]);
     }
 
     #[test]
