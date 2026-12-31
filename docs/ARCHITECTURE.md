@@ -57,7 +57,7 @@
 | `lumen-panel` | bin | 1–2, 5 | панель в стиле Windows 10: «Пуск», часы/дата, задачи (foreign-toplevel), закреплённые приложения (hot reload `pinned.toml`), рабочие столы (ext-workspace), батарея/звук/сеть (UPower, NM, PipeWire), MPRIS «сейчас играет», зоны виджетов, hot reload; позже трей | layer-shell на каждом выходе, inotify, `SIGUSR1`, `wlr-foreign-toplevel-management`, `ext-workspace-v1`, XDG `.desktop`, `pinned.toml`, SNI, UPower, NM, PipeWire, MPRIS |
 | `lumen-wallpaper` | bin | 2 | обои на `Layer::Background` каждого выхода: PNG/JPEG (fill/fit/stretch) или цвет, hot reload + `SIGUSR1`, click-through | layer-shell `Background`, Iced, inotify |
 | `lumen-desktop` | bin | 2 | иконки `.desktop` из каталога рабочего стола: колоночная сетка, голубой hover/выделение, двойной клик — запуск, drag по сетке с `desktop.toml`, drag на панель — закрепление в `pinned.toml`, резинка выделения, собственные меню рабочего стола и иконок, прозрачный ARGB8888-слой | layer-shell `Bottom`, `wl_shm` ARGB8888, `layershellev`, tiny-skia, resvg/usvg, cosmic-text, serde/toml |
-| `lumen-launcher` | bin | 3 | меню «Пуск» Windows 10: каталог `.desktop`, алфавитный список, плитки, fuzzy-поиск, история, запуск; `--dmenu`/`--query`/`--check-config` | `Layer::Overlay` + `KeyboardInteractivity::Exclusive`, прозрачный ARGB8888 backdrop на `Layer::Top` (клик вне), single-instance Unix-сокет в `$XDG_RUNTIME_DIR`, XDG dirs, `.desktop` |
+| `lumen-launcher` | bin | 3 | меню «Пуск» Windows 10: каталог `.desktop`, алфавитный список, плитки с папками, drag&drop, inline-переименование, скроллбар, меню питания, fuzzy-поиск, история, запуск; `--dmenu`/`--query`/`--check-config` | `Layer::Overlay` + `KeyboardInteractivity::Exclusive`, прозрачный ARGB8888 backdrop на `Layer::Top` (клик вне), single-instance Unix-сокет в `$XDG_RUNTIME_DIR`, XDG dirs, `.desktop` |
 | `lumen-notifyd` | bin | 4 | уведомления, история, DND | `org.freedesktop.Notifications`, layer-shell overlay |
 | `lumen-osd` | bin | 4 | OSD громкость/яркость | layer-shell overlay + D-Bus/CLI триггеры |
 | `lumen-settings` | bin | 6 | GUI настроек labwc/Lumen/темы | обычное окно (XDG shell), чтение/запись XDG-конфигов |
@@ -327,7 +327,10 @@ canvas-иконками (`MenuIcon` в `icons.rs`), действия уходя�
 «Закрыть все окна» (`Message::CloseTasks`). Второй способ закрепления —
 перетаскивание иконки с рабочего стола (`lumen-desktop`) на панель: сервис пишет
 тот же `PinnedStore`, а панель перечитывает `pinned.toml` по inotify без
-перезапуска.
+перезапуска. Порядок кнопок в зоне задач меняется перетаскиванием (порог 6 px):
+закреплённые приложения сохраняются через `PinnedStore::move_app` в `pinned.toml`,
+порядок запущенных задач живёт в `task_order` до перезапуска панели; после drag
+очередной клик подавляется, чтобы не активировать кнопку.
 
 Почему:
 - один язык и один стек на все компоненты;
@@ -368,6 +371,37 @@ anchor bottom+left, `KeyboardInteractivity::Exclusive`. Каталог `.desktop
 учётом `NoDisplay`/`Hidden`/`OnlyShowIn`/`NotShowIn` и локализованных имён;
 поиск — собственный fuzzy/substring-ранжировщик с debounce 55 мс, история
 запусков хранится в `launcher-history.toml` рядом с конфигом.
+
+Раскладка плиток и папок хранится в `launcher-tiles.toml` рядом с `config.toml`
+(`[[tile]] apps = [...]`, `name` для папки; запись с несколькими приложениями —
+папка). Пока файла нет, действует автоматическая раскладка (закреплённые →
+избранные → недавние → остальные), первое изменение сохраняет файл. Папка
+открывается в зоне плиток с кнопкой «Назад» и тем же колесом/скроллбаром;
+Escape сначала закрывает папку. В шапке открытой папки название — кнопка:
+клик превращает его в `text_input` с текущим `record.name`, Enter или клик вне
+поля сохраняют обрезанное имя (пустое возвращает заглушку «Папка»), Escape
+отменяет правку. Пока открыта папка или активно её переименование, Enter не
+запускает выбранную строку списка, поэтому меню остаётся открытым после
+подтверждения имени.
+
+Drag&drop плиток (`DragSource::List`/`DragSource::Tile`, порог 6 px): из списка
+на плитку или в открытую папку — добавление приложения (одиночная плитка
+превращается в папку), на пустое место или край — вставка записи; плитка на
+плитку — объединение в папку, на промежуток — перестановка. После drag
+подавляется ложный `Activate`/`OpenFolder`, как и на панели. При скрытом списке
+плитки занимают 5 колонок; прокрутка зоны плиток независима от списка: колесо
+над плитками, ползунок и клик по треку в правом 8-px желобе (`TILE_GUTTER`),
+трек начинается под шапкой папки.
+
+Меню питания открывается кнопкой рейки и рисуется поверх лаунчера в `Stack`:
+непрозрачный scrim (`#181818`) закрывает панель и закрывается по клику вне
+карточки, сама карточка 300 px (`#2b2b2b`) прижата к низу слева и содержит
+«Спящий режим», «Завершение работы», «Перезагрузка», «Выход из системы»
+(`loginctl` с fallback на `systemctl`, выход — `labwc --exit`). `opaque()`
+навешивается только на карточку, чтобы клики по scrim доходили до закрытия;
+blur-тень у карточки отключена, поскольку `iced_tiny_skia` рисует тень без
+обрезки по damage-области и при hover-перерисовке многократно затемняет
+содержимое.
 
 Так как iced/softbuffer отдаёт только XRGB8888, клик вне панели ловит отдельный
 внутренний режим `lumen-launcher --backdrop`: прозрачный ARGB8888-слой

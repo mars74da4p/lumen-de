@@ -9,8 +9,8 @@
 | Phase 0 — Bootstrap | завершена |
 | Phase 1 — Panel POC | завершена: POC, multi-output, fractional scale, 30-мин soak пройден |
 | Phase 2 — Window ops | завершена: задачи, закреплённые приложения, столы, батарея, звук, сеть, MPRIS «сейчас играет», зоны виджетов, обои и рабочий стол готовы |
-| Phase 3 — Launcher | завершена: меню «Пуск» Windows 10, `.desktop`-каталог, fuzzy-поиск, история, плитки, backdrop и single-instance |
-| Workspace | 12 крейтов собираются, 122 теста проходят |
+| Phase 3 — Launcher | завершена: меню «Пуск» Windows 10, `.desktop`-каталог, fuzzy-поиск, история, плитки с папками, drag&drop, переименование, скроллбар, меню питания, backdrop и single-instance |
+| Workspace | 12 крейтов собираются, 133 теста проходят |
 | CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), статус — во вкладке Actions |
 | Публичный репозиторий | https://github.com/mars74da4p/lumen-de |
 
@@ -18,8 +18,8 @@
 
 - `cargo fmt --all -- --check` — без замечаний.
 - `cargo clippy --workspace --all-targets -- -D warnings` — без предупреждений.
-- `cargo test --workspace` — 122 теста: `lumen-apps` (15), `lumen-common` (3),
-  `lumen-config` (8), `lumen-desktop` (15), `lumen-launcher` (32),
+- `cargo test --workspace` — 133 теста: `lumen-apps` (16), `lumen-common` (3),
+  `lumen-config` (8), `lumen-desktop` (15), `lumen-launcher` (42),
   `lumen-panel` (34), `lumen-session` (8), `lumen-wallpaper` (7).
 - `cargo build --release --workspace` — собирается; release-бинарники:
   `lumen-panel` ≈ 7.1 МиБ, `lumen-wallpaper` ≈ 5.9 МиБ, `lumen-desktop` ≈ 5.3 МиБ
@@ -161,10 +161,10 @@ release `lumen-panel` ≈ 6.8 МиБ; тесты — 88.
 | `lumen-config` | `Config`, `PanelConfig`, `PanelPosition`, `WidgetsConfig`, `ClockConfig`, `WallpaperConfig`/`WallpaperMode`, `Rgb`; загрузка TOML с лимитом 256 КиБ, ошибки без паник |
 | `lumen-apps` | общий код приложений: `.desktop` (`load_file`, `XDG_DESKTOP_DIR`, запуск), иконки тем, `PinnedStore` (`pinned.toml`) |
 | `lumen-ctl` | `doctor`, `version`, `help`; вывод в стиле `[ok]` / `[--]` / `[!!]` |
-| `lumen-panel` | layer-shell панель в стиле Windows 10 (знак Lumen, часы/дата, задачи с иконками приложений только активного рабочего стола, контекстное меню задачи «Свернуть/Развернуть/Восстановить/Закрыть» и закрепление приложений в `pinned.toml` с hot reload, рабочие столы, сеть/звук/батарея с зелёной молнией при зарядке, MPRIS-индикатор «сейчас играет» с `PlayPause` по клику, зоны `[panel.widgets]`), панель на каждом выходе (`daemon` + `StartMode::AllScreens`), fractional scale, `--config`/`--check-config`, inotify hot reload + `SIGUSR1`, `lumen-launcher` по клику с reaper-потоком, задачи `wlr-foreign-toplevel-management` (клик — активация/сворачивание), столы `ext-workspace-v1` (клик — переключение), статус через UPower/NetworkManager/PipeWire (`zbus`, `wpctl`/`pactl`), MPRIS через `zbus` |
+| `lumen-panel` | layer-shell панель в стиле Windows 10 (знак Lumen, часы/дата, задачи с иконками приложений только активного рабочего стола, контекстное меню задачи «Свернуть/Развернуть/Восстановить/Закрыть» и закрепление приложений в `pinned.toml` с hot reload, перетаскивание закреплённых и запущенных кнопок для смены порядка, рабочие столы, сеть/звук/батарея с зелёной молнией при зарядке, MPRIS-индикатор «сейчас играет» с `PlayPause` по клику, зоны `[panel.widgets]`), панель на каждом выходе (`daemon` + `StartMode::AllScreens`), fractional scale, `--config`/`--check-config`, inotify hot reload + `SIGUSR1`, `lumen-launcher` по клику с reaper-потоком, задачи `wlr-foreign-toplevel-management` (клик — активация/сворачивание), столы `ext-workspace-v1` (клик — переключение), статус через UPower/NetworkManager/PipeWire (`zbus`, `wpctl`/`pactl`), MPRIS через `zbus` |
 | `lumen-wallpaper` | обои на `Layer::Background` каждого выхода: PNG/JPEG (fill/fit/stretch) или цвет из `[wallpaper]`, hot reload + `SIGUSR1`, click-through, fallback на цвет при ошибке картинки |
 | `lumen-desktop` | иконки `.desktop` из `XDG_DESKTOP_DIR` на прозрачном `Layer::Bottom` (ARGB8888 через `layershellev`), колоночная сетка, hover/выделение, двойной клик — запуск, drag иконок и групп с `desktop.toml`, drag на панель — закрепление в `pinned.toml`, резинка выделения с живым предпросмотром, собственные меню рабочего стола и иконок, hot reload + `SIGUSR1` |
-| `lumen-launcher` | меню «Пуск» в стиле Windows 10 (648×639, рейка 48 px, поиск, алфавитный список с секциями, сетка medium-плиток 3×6 из закреплённых/избранных/недавних, hover/выделение, ручная прокрутка), каталог `.desktop` из XDG с `NoDisplay`/`Hidden`/`OnlyShowIn`/`NotShowIn` и локализацией, fuzzy-поиск с debounce 55 мс, история запусков, `--dmenu`/`--query`/`--check-config`, `KeyboardInteractivity::Exclusive`, прозрачный ARGB8888 backdrop на `Layer::Top` для клика вне, single-instance сокет-переключатель по `$XDG_RUNTIME_DIR/lumen-launcher.sock` |
+| `lumen-launcher` | меню «Пуск» в стиле Windows 10 (648×639, рейка 48 px, поиск, алфавитный список с секциями, сетка medium-плиток 3×6 из закреплённых/избранных/недавних, папки и `launcher-tiles.toml`, drag&drop из списка и плиток, inline-переименование папки, отдельный скроллбар и колесо над плитками, встроенное меню питания, hover/выделение), каталог `.desktop` из XDG с `NoDisplay`/`Hidden`/`OnlyShowIn`/`NotShowIn` и локализацией, fuzzy-поиск с debounce 55 мс, история запусков, `--dmenu`/`--query`/`--check-config`, `KeyboardInteractivity::Exclusive`, прозрачный ARGB8888 backdrop на `Layer::Top` для клика вне, single-instance сокет-переключатель по `$XDG_RUNTIME_DIR/lumen-launcher.sock` |
 | `lumen-notifyd` | заглушка, Phase 4 |
 | `lumen-osd` | заглушка, Phase 4 |
 | `lumen-settings` | заглушка, Phase 6 |
@@ -825,6 +825,60 @@ release `lumen-panel` ≈ 6.8 МиБ; тесты — 88.
   `bb4f898` (`chore: drop emoji from public text and scripts`),
   `c18a1fe` (`docs: record Phase 1-3 scenario tests and fixes`); CI run
   `52927030988` — success.
+
+### 2026-12-31 — Плитки-папки, drag&drop, меню питания и порядок кнопок на панели
+
+- **Панель: порядок кнопок перетаскиванием.** Задачи и закреплённые приложения
+  в зоне задач можно перетаскивать (порог 6 px): `PanelSlot::slot_at`/`drop_target`
+  находят цель по координате, `PinnedStore::move_app` сохраняет новый порядок
+  закреплённых в `pinned.toml`, порядок запущенных задач хранится в
+  `Panel.task_order`; после drag подавляется ложный клик (`suppress_click`), а
+  нажатия обрабатываются через `PointerPressed`/`PointerReleased`, чтобы drag
+  не превращался в активацию окна. Проверено в headless labwc: перестановка
+  закреплённых сохраняется в `pinned.toml`, запущенные задачи меняют порядок
+  (повторный drag после закрытия root-menu labwc).
+- **Лаунчер: плитки-папки и раскладка.** Добавлен `TileStore`
+  (`launcher-tiles.toml` рядом с `config.toml`, `[[tile]] apps = [...]` и
+  необязательное `name`): запись с несколькими приложениями — папка, при
+  отсутствии файла действует авто-раскладка (закреплённые → избранные →
+  недавние → остальные), первое изменение сохраняет файл. Папка открывается в
+  зоне плиток с кнопкой «Назад», Escape сначала закрывает папку, затем меню.
+  Drag&drop: из списка на плитку/в папку или пустое место, плитки на плитку
+  (объединение в папку) и на промежуток/край (перестановка); после drag
+  подавляется `Activate`/`OpenFolder`. Плитки прокручиваются отдельно от списка:
+  колесо над зоной плиток, ползунок и клик по треку в правом 8-px желобе
+  (`TILE_GUTTER`, `SCROLLBAR_WIDTH`); при скрытом списке — 5 колонок.
+- **Переименование открытой папки.** Клик по названию в шапке открытой папки
+  превращает его в `text_input` с текущим `record.name`; Enter или клик вне поля
+  сохраняют обрезанное имя (пустое возвращает заглушку «Папка») через
+  `after_tile_change()` и запись `launcher-tiles.toml`, Escape отменяет правку.
+  Enter в поле переименования больше не закрывает меню: `ActivateSelected`
+  игнорируется, пока активна правка или открыта папка. Проверено в headless
+  labwc (`vkbd type` + Enter): меню остаётся открытым, имя в
+  `launcher-tiles.toml` обновляется; отмена по Escape имя не меняет.
+- **Меню питания.** В рейке — собственный flyout поверх лаунчера: непрозрачный
+  scrim `#181818` и карточка 300 px `#2b2b2b` внизу слева («Спящий режим»,
+  «Завершение работы», «Перезагрузка», «Выход из системы»; `loginctl` с
+  fallback на `systemctl`, выход — `labwc --exit`). Исправлены два бага
+  отрисовки/ввода: `opaque()` теперь оборачивает только карточку, поэтому клик
+  по scrim вне неё закрывает меню (раньше полноэкранный `opaque` перехватывал
+  нажатие); blur-тень карточки отключена, потому что `iced_tiny_skia` рисует
+  тень без обрезки по damage-области и при hover-перерисовке многократно
+  затемняла flyout. Проверено в headless labwc: hover по строкам не меняет цвет
+  карточки, клик по заголовку внутри карточки не закрывает меню, клик по scrim
+  закрывает, Escape закрывает.
+- **Super с минимальным PATH.** `configs/labwc/rc.xml` запускает лаунчер через
+  `sh -c` с поиском `$HOME/.local/bin/lumen-launcher`, затем `PATH`; бинды
+  `Super_L` (`onRelease`) и `W-space` работают при урезанном окружении labwc
+  (бэкап пользовательского `rc.xml` — `rc.xml.bak-lumen`).
+- **Проверки.** `./scripts/check.sh` зелёный (fmt, clippy `-D warnings`, 133
+  теста: apps 16, common 3, config 8, desktop 15, launcher 42, panel 34,
+  session 8, wallpaper 7). UI-тесты — во вложенном headless labwc с
+  изолированными XDG и `vkbd`/`vptr`; живая сессия labwc не переключалась.
+- **Коммиты:** `059dc03` (`feat(panel): reorder taskbar items by dragging`),
+  `e08d5c5` (`feat(launcher): add tile folders, drag and power flyout`),
+  `17dd732` (`fix(labwc): find launcher with a minimal PATH`), `418d210`
+  (`feat(launcher): rename tile folders and repair power flyout`).
 
 ## Как продолжать работу
 
