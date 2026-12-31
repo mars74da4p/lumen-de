@@ -5,6 +5,7 @@
 //! application directories; `NoDisplay` entries stay usable, while `Hidden`
 //! entries and non-application types are skipped.
 
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -37,15 +38,20 @@ pub struct DesktopEntry {
     pub no_display: bool,
 }
 
+/// Maximum directory depth scanned below an `applications` directory.
+const MAX_SCAN_DEPTH: usize = 8;
+
 /// XDG application directories in lookup order.
 #[must_use]
 pub fn application_dirs() -> Vec<PathBuf> {
+    let home = env::var_os("HOME").map(PathBuf::from);
+    let data_home = env::var_os("XDG_DATA_HOME")
+        .filter(|value| Path::new(value).is_absolute())
+        .map(PathBuf::from)
+        .or_else(|| home.as_ref().map(|home| home.join(".local/share")));
     let mut dirs = Vec::new();
-    if let Some(home) = env::var_os("HOME") {
-        dirs.push(PathBuf::from(&home).join(".local/share/applications"));
-    }
-    if let Some(data_home) = env::var_os("XDG_DATA_HOME") {
-        dirs.push(PathBuf::from(data_home).join("applications"));
+    if let Some(data_home) = data_home {
+        dirs.push(data_home.join("applications"));
     }
     let data_dirs =
         env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".to_string());
@@ -62,24 +68,59 @@ pub fn application_dirs() -> Vec<PathBuf> {
 }
 
 fn desktop_files() -> Vec<(String, PathBuf)> {
+    desktop_files_in(&application_dirs())
+}
+
+/// Collects desktop file ids from `dirs` in precedence order, scanning
+/// subdirectories as `-`-separated id segments. The first directory with an
+/// id wins, even when that entry is `Hidden=true` and thus shadows a visible
+/// system copy.
+fn desktop_files_in(dirs: &[PathBuf]) -> Vec<(String, PathBuf)> {
+    let mut seen = HashSet::new();
     let mut files = Vec::new();
-    for dir in application_dirs() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        let mut paths: Vec<PathBuf> = entries
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("desktop"))
-            .collect();
-        paths.sort();
-        for path in paths {
-            if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
-                files.push((stem.to_string(), path));
+    for dir in dirs {
+        let mut found = Vec::new();
+        collect_desktop_files(dir, dir, 0, &mut found);
+        found.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+        for (id, path) in found {
+            if seen.insert(id.clone()) {
+                files.push((id, path));
             }
         }
     }
     files
+}
+
+fn collect_desktop_files(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(String, PathBuf)>) {
+    if depth > MAX_SCAN_DEPTH {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            collect_desktop_files(root, &path, depth + 1, out);
+            continue;
+        }
+        if path.extension().and_then(|ext| ext.to_str()) != Some("desktop") {
+            continue;
+        }
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
+        };
+        let Some(stem) = relative.to_str().map(|rel| rel.replace('/', "-")) else {
+            continue;
+        };
+        let Some(id) = stem.strip_suffix(".desktop") else {
+            continue;
+        };
+        if !id.is_empty() {
+            out.push((id.to_string(), path));
+        }
+    }
 }
 
 /// Finds a desktop entry by its file id (for example `qterminal`).
@@ -108,30 +149,51 @@ pub fn load_file(path: &Path) -> Option<DesktopEntry> {
 /// `user-dirs.dirs`, falling back to `$HOME/Desktop`).
 #[must_use]
 pub fn user_desktop_dir() -> Option<PathBuf> {
+    user_dir("XDG_DESKTOP_DIR", "Desktop")
+}
+
+/// User documents directory (`$XDG_DOCUMENTS_DIR`, falling back to
+/// `$HOME/Documents`).
+#[must_use]
+pub fn user_documents_dir() -> Option<PathBuf> {
+    user_dir("XDG_DOCUMENTS_DIR", "Documents")
+}
+
+/// User pictures directory (`$XDG_PICTURES_DIR`, falling back to
+/// `$HOME/Pictures`).
+#[must_use]
+pub fn user_pictures_dir() -> Option<PathBuf> {
+    user_dir("XDG_PICTURES_DIR", "Pictures")
+}
+
+fn user_dir(key: &str, default_name: &str) -> Option<PathBuf> {
     let home = env::var_os("HOME").map(PathBuf::from)?;
     let config_home = env::var_os("XDG_CONFIG_HOME")
         .filter(|value| Path::new(value).is_absolute())
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".config"));
-    if let Ok(contents) = fs::read_to_string(config_home.join("user-dirs.dirs")) {
-        if let Some(dir) = parse_user_dirs(&contents, &home) {
-            return Some(dir);
-        }
+    if let Ok(contents) = fs::read_to_string(config_home.join("user-dirs.dirs"))
+        && let Some(dir) = parse_user_dir(&contents, &home, key)
+    {
+        return Some(dir);
     }
-    Some(home.join("Desktop"))
+    Some(home.join(default_name))
 }
 
-/// Parses `XDG_DESKTOP_DIR` from the contents of `user-dirs.dirs`.
-fn parse_user_dirs(contents: &str, home: &Path) -> Option<PathBuf> {
+/// Parses one `XDG_*_DIR` entry from the contents of `user-dirs.dirs`.
+fn parse_user_dir(contents: &str, home: &Path, key: &str) -> Option<PathBuf> {
     for line in contents.lines() {
         let line = line.trim();
         if line.starts_with('#') {
             continue;
         }
-        let Some(value) = line.strip_prefix("XDG_DESKTOP_DIR=") else {
+        let Some((candidate, raw)) = line.split_once('=') else {
             continue;
         };
-        let value = value.trim().trim_matches('"');
+        if candidate.trim() != key {
+            continue;
+        }
+        let value = raw.trim().trim_matches('"');
         if let Some(rest) = value.strip_prefix("$HOME") {
             let rest = rest.trim_start_matches('/');
             return Some(if rest.is_empty() {
@@ -506,20 +568,67 @@ mod tests {
     }
 
     #[test]
-    fn parses_user_dirs_desktop_value() {
+    fn parses_user_dir_values() {
         let home = Path::new("/home/user");
+        let contents = "# comment\nXDG_DESKTOP_DIR=\"$HOME/Рабочий стол\"\n\
+                        XDG_DOCUMENTS_DIR=\"$HOME/Документы\"\n\
+                        XDG_PICTURES_DIR=\"/srv/pictures\"\n";
         assert_eq!(
-            parse_user_dirs("XDG_DESKTOP_DIR=\"$HOME/Рабочий стол\"\n", home),
+            parse_user_dir(contents, home, "XDG_DESKTOP_DIR"),
             Some(PathBuf::from("/home/user/Рабочий стол"))
         );
         assert_eq!(
-            parse_user_dirs("# comment\nXDG_DOWNLOAD_DIR=\"$HOME/Downloads\"\n", home),
-            None
+            parse_user_dir(contents, home, "XDG_DOCUMENTS_DIR"),
+            Some(PathBuf::from("/home/user/Документы"))
         );
         assert_eq!(
-            parse_user_dirs("XDG_DESKTOP_DIR=\"/srv/desktop\"\n", home),
-            Some(PathBuf::from("/srv/desktop"))
+            parse_user_dir(contents, home, "XDG_PICTURES_DIR"),
+            Some(PathBuf::from("/srv/pictures"))
         );
+        assert_eq!(parse_user_dir(contents, home, "XDG_DOWNLOAD_DIR"), None);
+        assert_eq!(
+            parse_user_dir("XDG_DESKTOP_DIR=\"$HOME\"\n", home, "XDG_DESKTOP_DIR"),
+            Some(PathBuf::from("/home/user"))
+        );
+    }
+
+    #[test]
+    fn desktop_files_scan_subdirs_and_shadow_lower_priorities() {
+        let base = std::env::temp_dir().join(format!("lumen-desktop-files-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let user = base.join("user/applications");
+        let system = base.join("system/applications");
+        fs::create_dir_all(user.join("sub")).expect("create user dir");
+        fs::create_dir_all(&system).expect("create system dir");
+        fs::write(
+            user.join("shadowed.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Hidden\nExec=true\nHidden=true\n",
+        )
+        .expect("write hidden override");
+        fs::write(
+            system.join("shadowed.desktop"),
+            "[Desktop Entry]\nType=Application\nName=System\nExec=true\n",
+        )
+        .expect("write system entry");
+        fs::write(
+            system.join("system-only.desktop"),
+            "[Desktop Entry]\nType=Application\nName=System Only\nExec=true\n",
+        )
+        .expect("write system entry");
+        fs::write(
+            user.join("sub/nested.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Nested\nExec=true\n",
+        )
+        .expect("write nested entry");
+
+        let files = desktop_files_in(&[user.clone(), system.clone()]);
+        let ids: Vec<&str> = files.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, ["shadowed", "sub-nested", "system-only"]);
+        assert_eq!(files[0].1, user.join("shadowed.desktop"));
+        assert_eq!(files[1].1, user.join("sub/nested.desktop"));
+        assert_eq!(files[2].1, system.join("system-only.desktop"));
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
