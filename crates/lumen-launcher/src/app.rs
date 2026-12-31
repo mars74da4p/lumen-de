@@ -100,15 +100,15 @@ pub enum Target {
 /// Actions available from the navigation rail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RailAction {
-    /// User account (reserved for the account flyout).
-    Account,
+    /// Open the user's home folder.
+    Home,
     /// Open the Documents folder.
     Documents,
     /// Open the Pictures folder.
     Pictures,
     /// Open the system settings application.
     Settings,
-    /// Power menu (reserved).
+    /// Open the session power/logout helper.
     Power,
 }
 
@@ -330,9 +330,6 @@ impl Launcher {
             Message::WindowClosed | Message::Dismiss => iced::exit(),
             Message::QueryChanged(query) => {
                 self.selection_visible = !query.trim().is_empty();
-                if query.trim().is_empty() {
-                    self.selection_visible = false;
-                }
                 self.on_query_changed(query)
             }
             Message::QueryDebounced(generation) => {
@@ -455,37 +452,97 @@ impl Launcher {
 
     fn run_rail_action(&mut self, action: RailAction) -> Task<Message> {
         match action {
-            RailAction::Documents => self.open_folder("Documents"),
-            RailAction::Pictures => self.open_folder("Pictures"),
+            RailAction::Home => {
+                let Some(home) = env::var_os("HOME").map(std::path::PathBuf::from) else {
+                    return Task::none();
+                };
+                self.open_path(home)
+            }
+            RailAction::Documents => {
+                self.open_user_folder(desktop::user_documents_dir(), "Documents")
+            }
+            RailAction::Pictures => self.open_user_folder(desktop::user_pictures_dir(), "Pictures"),
             RailAction::Settings => {
                 let Some(index) = self.settings_app() else {
                     return Task::none();
                 };
                 self.launch_app(index)
             }
-            RailAction::Account | RailAction::Power => Task::none(),
+            RailAction::Power => self.open_power_menu(),
         }
     }
 
-    fn open_folder(&mut self, folder: &str) -> Task<Message> {
-        let Some(home) = env::var_os("HOME") else {
+    /// Opens an XDG user folder, falling back to the home directory when it
+    /// has not been created yet.
+    fn open_user_folder(
+        &mut self,
+        preferred: Option<std::path::PathBuf>,
+        fallback_name: &str,
+    ) -> Task<Message> {
+        let Some(home) = env::var_os("HOME").map(std::path::PathBuf::from) else {
             return Task::none();
         };
-        let path = Path::new(&home).join(folder);
-        if let Err(err) = std::process::Command::new("xdg-open").arg(&path).spawn() {
+        let path = folder_target(&home, preferred, fallback_name);
+        self.open_path(path)
+    }
+
+    fn open_path(&self, path: std::path::PathBuf) -> Task<Message> {
+        if let Err(err) = Command::new("xdg-open").arg(&path).spawn() {
             eprintln!("[lumen-launcher] failed to open {}: {err}", path.display());
             return Task::none();
         }
         iced::exit()
     }
 
+    /// Opens the first available session/logout dialog. Falls back to asking
+    /// labwc to end the session when no helper is installed.
+    fn open_power_menu(&self) -> Task<Message> {
+        for program in ["wlogout", "lxqt-leave"] {
+            match Command::new(program).spawn() {
+                Ok(_) => return iced::exit(),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => {
+                    eprintln!("[lumen-launcher] failed to start {program}: {err}");
+                    return Task::none();
+                }
+            }
+        }
+        match Command::new("labwc").arg("--exit").spawn() {
+            Ok(_) => iced::exit(),
+            Err(err) => {
+                eprintln!("[lumen-launcher] failed to end session: {err}");
+                Task::none()
+            }
+        }
+    }
+
     fn settings_app(&self) -> Option<usize> {
-        self.catalog.iter().position(|app| {
+        const ID_HINTS: [&str; 7] = [
+            "systemsettings",
+            "lxqt-config",
+            "gnome-control-center",
+            "xfce-settings",
+            "mate-control-center",
+            "cinnamon-settings",
+            "plasma-workspace",
+        ];
+        const NAME_HINTS: [&str; 6] = [
+            "настройк",
+            "параметры",
+            "панель управления",
+            "settings",
+            "control center",
+            "control panel",
+        ];
+        let by_id = self.catalog.iter().position(|app| {
             let id = app.entry.id.to_ascii_lowercase();
-            id.contains("systemsettings")
-                || id.contains("lxqt-config")
-                || id.contains("gnome-control-center")
-                || id.contains("xfce-settings")
+            ID_HINTS.iter().any(|hint| id.contains(hint))
+        });
+        by_id.or_else(|| {
+            self.catalog.iter().position(|app| {
+                let name = app.entry.name.to_lowercase();
+                NAME_HINTS.iter().any(|hint| name.contains(hint))
+            })
         })
     }
 
@@ -806,8 +863,8 @@ impl Launcher {
         let bottom = column![
             rail_button(
                 RailIconKind::User,
-                "Учётная запись",
-                Message::Rail(RailAction::Account),
+                "Домашняя папка",
+                Message::Rail(RailAction::Home),
                 icon_color,
             ),
             rail_button(
@@ -852,7 +909,6 @@ impl Launcher {
                 text_input("Введите здесь текст для поиска", &self.query)
                     .id(INPUT_ID)
                     .on_input(Message::QueryChanged)
-                    .on_submit(Message::ActivateSelected)
                     .padding(Padding {
                         top: 6.0,
                         right: 0.0,
@@ -1171,6 +1227,21 @@ fn spawn_backdrop() -> Option<(ChildStdin, smol::channel::Receiver<()>)> {
         let _ = child.wait();
     });
     Some((stdin, receiver))
+}
+
+/// Resolves the directory opened by a rail shortcut: the configured XDG
+/// user directory when it exists, otherwise the home directory.
+fn folder_target(
+    home: &Path,
+    preferred: Option<std::path::PathBuf>,
+    fallback_name: &str,
+) -> std::path::PathBuf {
+    let preferred = preferred.unwrap_or_else(|| home.join(fallback_name));
+    if preferred.is_dir() {
+        preferred
+    } else {
+        home.to_path_buf()
+    }
 }
 
 fn window_event(
@@ -1719,5 +1790,47 @@ mod tests {
         assert_eq!(section_key("терминал"), 'Т');
         assert_eq!(section_key("7-Zip"), '#');
         assert_eq!(section_key("  (Test)"), '#');
+    }
+    #[test]
+    fn folder_target_prefers_existing_xdg_dir_and_falls_back_home() {
+        let base =
+            std::env::temp_dir().join(format!("lumen-launcher-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let home = base.join("home");
+        let documents = base.join("docs");
+        std::fs::create_dir_all(&home).expect("create home");
+        std::fs::create_dir_all(&documents).expect("create docs");
+        assert_eq!(
+            folder_target(&home, Some(documents.clone()), "Documents"),
+            documents
+        );
+        assert_eq!(
+            folder_target(&home, Some(base.join("missing")), "Documents"),
+            home
+        );
+        assert_eq!(folder_target(&home, None, "Pictures"), home);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn settings_lookup_prefers_known_ids_then_localized_names() {
+        let catalog = vec![
+            app("firefox", "Firefox"),
+            app("org.lxqt.lxqt-config", "LXQt Configuration Center"),
+            app("org.gnome.Settings", "Настройки"),
+        ];
+        let state = state_with(catalog, &[], "", "settings-id");
+        assert_eq!(state.settings_app(), Some(1));
+
+        let catalog = vec![
+            app("firefox", "Firefox"),
+            app("custom.settings", "Параметры системы"),
+        ];
+        let state = state_with(catalog, &[], "", "settings-name");
+        assert_eq!(state.settings_app(), Some(1));
+
+        let catalog = vec![app("firefox", "Firefox")];
+        let state = state_with(catalog, &[], "", "settings-none");
+        assert_eq!(state.settings_app(), None);
     }
 }
