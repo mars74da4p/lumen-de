@@ -819,6 +819,12 @@ release `lumen-panel` ≈ 6.8 МиБ; тесты — 88.
   (`-j 1` из-за нехватки памяти при LTO) — зелёные. Release-бинарники: `panel`
   ≈ 7.1 МиБ, `wallpaper` ≈ 5.9 МиБ, `desktop` ≈ 5.3 МиБ, `launcher` ≈ 6.2 МиБ,
   `session` ≈ 442 КБ.
+- **Коммиты:** `77be0b4` (`fix(launcher): handle Enter once and wire rail actions`),
+  `31849b9` (`fix(apps): follow XDG precedence when scanning desktop files`),
+  `627e31b` (`fix(config): keep missing config quiet`),
+  `bb4f898` (`chore: drop emoji from public text and scripts`),
+  `c18a1fe` (`docs: record Phase 1-3 scenario tests and fixes`); CI run
+  `52927030988` — success.
 
 ## Как продолжать работу
 
