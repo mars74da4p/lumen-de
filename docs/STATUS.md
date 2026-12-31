@@ -11,7 +11,7 @@
 | Phase 2 — Window ops | завершена: задачи, закреплённые приложения, столы, батарея, звук, сеть, MPRIS «сейчас играет», зоны виджетов, обои и рабочий стол готовы |
 | Phase 3 — Launcher | завершена: меню «Пуск» Windows 10, `.desktop`-каталог, fuzzy-поиск, история, плитки с папками, drag&drop, переименование, скроллбар, меню питания, backdrop и single-instance |
 | Workspace | 12 крейтов собираются, 138 тестов проходят |
-| CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), зелёный (run `52972520328` на `083850b`) |
+| CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), зелёный (run `52973824824` на `6e32ad7`) |
 | Публичный репозиторий | https://github.com/mars74da4p/lumen-de |
 
 ## Что уже работает
@@ -925,8 +925,9 @@ release `lumen-panel` ≈ 6.8 МиБ; тесты — 88.
   восстановлена из бэкапа.
 - **Коммиты:** `c4fdecd` (`fix(launcher): widen tile gap and refine folder drag`),
   `159cccd` (`docs: record 656 px launcher and folder drag`),
-  `083850b` (`docs: note green CI for tile gap and folder drag`); CI run
-  `52972105035` на `159cccd` и финальный run `52972520328` на `083850b` — success.
+  `083850b` (`docs: note green CI for tile gap and folder drag`),
+  `6e32ad7` (`docs: mark current CI run and final launcher fix commit`); CI run
+  `52972105035` на `159cccd` и финальный run `52973824824` на `6e32ad7` — success.
 
 ## Как продолжать работу
 
