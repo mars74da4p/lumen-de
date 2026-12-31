@@ -1,6 +1,6 @@
 # Статус проекта
 
-Последнее обновление: 2026-12-30.
+Последнее обновление: 2026-12-31.
 
 ## Кратко
 
@@ -9,7 +9,8 @@
 | Phase 0 — Bootstrap | завершена |
 | Phase 1 — Panel POC | завершена: POC, multi-output, fractional scale, 30-мин soak пройден |
 | Phase 2 — Window ops | завершена: задачи, закреплённые приложения, столы, батарея, звук, сеть, MPRIS «сейчас играет», зоны виджетов, обои и рабочий стол готовы |
-| Workspace | 12 крейтов собираются, 88 тестов проходят |
+| Phase 3 — Launcher | завершена: меню «Пуск» Windows 10, `.desktop`-каталог, fuzzy-поиск, история, плитки, backdrop и single-instance |
+| Workspace | 12 крейтов собираются, 119 тестов проходят |
 | CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), статус — во вкладке Actions |
 | Публичный репозиторий | https://github.com/mars74da4p/lumen-de |
 
@@ -17,12 +18,13 @@
 
 - `cargo fmt --all -- --check` — без замечаний.
 - `cargo clippy --workspace --all-targets -- -D warnings` — без предупреждений.
-- `cargo test --workspace` — 88 тестов: `lumen-apps` (14), `lumen-common` (3),
-  `lumen-config` (7), `lumen-desktop` (15), `lumen-panel` (34), `lumen-session` (8),
-  `lumen-wallpaper` (7).
+- `cargo test --workspace` — 119 тестов: `lumen-apps` (14), `lumen-common` (3),
+  `lumen-config` (8), `lumen-desktop` (15), `lumen-launcher` (30),
+  `lumen-panel` (34), `lumen-session` (8), `lumen-wallpaper` (7).
 - `cargo build --release --workspace` — собирается; release-бинарники:
   `lumen-panel` ≈ 6.8 МиБ, `lumen-wallpaper` ≈ 5.8 МиБ, `lumen-desktop` ≈ 5.0 МиБ
-  (с `tiny-skia`, `resvg`, `cosmic-text`), `lumen-session` ≈ 441 КБ, `lumen-ctl` ≈ 291 КБ,
+  (с `tiny-skia`, `resvg`, `cosmic-text`), `lumen-launcher` ≈ 5.9 МиБ
+  (Iced + tiny-skia + `layershellev`), `lumen-session` ≈ 441 КБ, `lumen-ctl` ≈ 291 КБ,
   заглушки ≈ 279 КБ.
 - `lumen-ctl doctor` печатает отчёт об окружении, бинарниках и конфигах
   (включая `lumen-wallpaper` и `lumen-desktop`, без `swaybg`).
@@ -143,6 +145,14 @@ RSS ≈ 11.0 МБ в простое (≈ 12.9 МБ при активном те�
 поток `lumen-mpris` спит в D-Bus-await, idle CPU ≈ 0% (1 тик за 10 с);
 release `lumen-panel` ≈ 6.8 МиБ; тесты — 88.
 
+Замеры Phase 3 (2026-12-31, release):
+- `lumen-launcher` в headless labwc (1280×720): VmRSS ≈ 21.3 МБ (VmHWM ≈ 24.6 МБ),
+  прозрачный `--backdrop` helper ≈ 6.7 МБ; суммарно ≈ 28.0 МБ. На 1920×1080
+  буфер backdrop больше на ≈ 4.6 МБ, RSS самого лаунчера не меняется.
+- 600 `.desktop`: загрузка каталога 9.36 мс, среднее время поиска 0.46 мс
+  (`search::rank` с fuzzy), то есть выдача укладывается в < 10 мс (цель < 100 мс).
+- Размер release-бинарника `lumen-launcher` ≈ 5.9 МиБ; тесты — 119.
+
 ## Текущее состояние компонентов
 
 | Компонент | Состояние |
@@ -154,7 +164,7 @@ release `lumen-panel` ≈ 6.8 МиБ; тесты — 88.
 | `lumen-panel` | layer-shell панель в стиле Windows 10 (знак Lumen, часы/дата, задачи с иконками приложений только активного рабочего стола, контекстное меню задачи «Свернуть/Развернуть/Восстановить/Закрыть» и закрепление приложений в `pinned.toml` с hot reload, рабочие столы, сеть/звук/батарея с зелёной молнией при зарядке, MPRIS-индикатор «сейчас играет» с `PlayPause` по клику, зоны `[panel.widgets]`), панель на каждом выходе (`daemon` + `StartMode::AllScreens`), fractional scale, `--config`/`--check-config`, inotify hot reload + `SIGUSR1`, `lumen-launcher` по клику с reaper-потоком, задачи `wlr-foreign-toplevel-management` (клик — активация/сворачивание), столы `ext-workspace-v1` (клик — переключение), статус через UPower/NetworkManager/PipeWire (`zbus`, `wpctl`/`pactl`), MPRIS через `zbus` |
 | `lumen-wallpaper` | обои на `Layer::Background` каждого выхода: PNG/JPEG (fill/fit/stretch) или цвет из `[wallpaper]`, hot reload + `SIGUSR1`, click-through, fallback на цвет при ошибке картинки |
 | `lumen-desktop` | иконки `.desktop` из `XDG_DESKTOP_DIR` на прозрачном `Layer::Bottom` (ARGB8888 через `layershellev`), колоночная сетка, hover/выделение, двойной клик — запуск, drag иконок и групп с `desktop.toml`, drag на панель — закрепление в `pinned.toml`, резинка выделения с живым предпросмотром, собственные меню рабочего стола и иконок, hot reload + `SIGUSR1` |
-| `lumen-launcher` | заглушка, Phase 3 |
+| `lumen-launcher` | меню «Пуск» в стиле Windows 10 (648×639, рейка 48 px, поиск, алфавитный список с секциями, сетка medium-плиток 3×6 из закреплённых/избранных/недавних, hover/выделение, ручная прокрутка), каталог `.desktop` из XDG с `NoDisplay`/`Hidden`/`OnlyShowIn`/`NotShowIn` и локализацией, fuzzy-поиск с debounce 55 мс, история запусков, `--dmenu`/`--query`/`--check-config`, `KeyboardInteractivity::Exclusive`, прозрачный ARGB8888 backdrop на `Layer::Top` для клика вне, single-instance сокет-переключатель по `$XDG_RUNTIME_DIR/lumen-launcher.sock` |
 | `lumen-notifyd` | заглушка, Phase 4 |
 | `lumen-osd` | заглушка, Phase 4 |
 | `lumen-settings` | заглушка, Phase 6 |
@@ -168,17 +178,20 @@ release `lumen-panel` ≈ 6.8 МиБ; тесты — 88.
   тесты панели проводились во **вложенном/headless** labwc с изолированными
   `XDG_RUNTIME_DIR`/`XDG_CONFIG_HOME`/`XDG_STATE_HOME`; по просьбе пользователя
   панель также запускалась в его сессии (`/tmp/opencode/lumen-live/config.toml`)
-  и проверялась по скриншоту `grim`. Конфиги `~/.config/labwc` не менялись.
-- В `~/.config/labwc/` уже есть пользовательские конфиги (`rc.xml`, `menu.xml`,
-  `autostart`, `environment`, `themerc`, `themerc-override`) — их не трогали.
-- `~/.config/lumen/` пока не создавался; `scripts/install-session.sh` не запускался
-  (при запуске делает бэкапы существующих файлов с суффиксом `.bak.<timestamp>`).
+  и проверялась по скриншоту `grim`. В `~/.config/labwc/rc.xml` по явной просьбе
+  пользователя бинд `W` переведён на `lumen-launcher` (бэкап `rc.xml.bak-lumen`),
+  конфиг перечитан labwc через `SIGHUP`; остальные пользовательские конфиги не
+  менялись, `scripts/install-session.sh` не запускался.
+- В `~/.config/labwc/` есть пользовательские конфиги (`rc.xml`, `menu.xml`,
+  `autostart`, `environment`, `themerc`, `themerc-override`).
+- `~/.config/lumen/` содержит `desktop.toml` и `pinned.toml` (не изменялись).
+- Release-бинарник лаунчера установлен в `~/.local/bin/lumen-launcher`.
 
 ## Следующие шаги
 
-1. Phase 3 — лаунчер (`lumen-launcher`: .desktop-каталог, fuzzy-поиск, история,
-   иконки с ленивой загрузкой/кэшем, layer-shell панель, запуск через `lumen-apps`).
-2. Phase 4: `lumen-notifyd` (`org.freedesktop.Notifications`) и `lumen-osd`.
+1. Phase 4: `lumen-notifyd` (`org.freedesktop.Notifications`) и `lumen-osd`.
+2. Пользователю проверить в живой сессии открытие по Super/клику «Пуск» (меню
+   установлено, бинд перечитан); при необходимости — IME в поле поиска.
 3. `lumen-session`: добавить остальные компоненты (notifyd и т.д.) по мере их готовности,
    D-Bus activation и systemd units — в Phase 6.
 
@@ -711,10 +724,64 @@ release `lumen-panel` ≈ 6.8 МиБ; тесты — 88.
 - Обновлены `ROADMAP.md` (Phase 2 закрыта), `docs/ARCHITECTURE.md`, `README.md`,
   `GUIDE.txt`.
 
+### 2026-12-31 — Phase 3: лаунчер в стиле меню «Пуск» Windows 10
+
+- **Каталог (`catalog.rs`).** Сбор `.desktop` из `$XDG_DATA_HOME/applications` и
+  каждого `$XDG_DATA_DIRS/applications` (глубина до 8, приоритет первого
+  каталога сохраняет теневые `Hidden=true`), проверка `Type=Application`,
+  `NoDisplay`, `Hidden`, `OnlyShowIn`/`NotShowIn` по `XDG_CURRENT_DESKTOP` и
+  `XDG_SESSION_DESKTOP`, локализация `Name[locale]` по `LC_ALL`/`LC_MESSAGES`/
+  `LANG`/`LANGUAGE` (ru_RU → ru), дедупликация по desktop id.
+- **Поиск и история (`search.rs`, `history.rs`).** Собственный ранжировщик:
+  префикс > подстрока > fuzzy-подпоследовательность, границы слов и
+  непрерывность, регистронезависимость (включая кириллицу), режим без fuzzy из
+  конфига, ограничение `max_results`; пустой запрос — закреплённые, затем
+  недавние/частые, затем по алфавиту. История хранит частоту, последний запуск
+  и сглаженный score в `launcher-history.toml` рядом с активным конфигом
+  (атомарная запись), запись после успешного запуска.
+- **Интерфейс (`app.rs`, `icons.rs`).** Меню «Пуск» Windows 10 20H2: панель
+  648×639, тёмный фон `#242424`, левая рейка 48 px с canvas-иконками
+  (меню, учётная запись, документы, изображения, параметры, питание), колонка
+  приложений 296 px с поиском 32 px и алфавитными секциями `#`, A–Z, область
+  плиток 3×6 medium 96×96 (при скрытом списке 5×6); порядок плиток —
+  закреплённые на панели → избранные на рабочем столе (`desktop.toml`) →
+  недавние/история → остальные. Hover/выделение `#3c3c3c`/акцент `#0078d4`,
+  шрифт Inter, ручное окно видимых строк с прокруткой колесом и автопрокруткой
+  к выбранному, выделение показывается только после навигации/ввода запроса.
+- **Открытие, фокус и закрытие.** Слой `Layer::Overlay`, anchor bottom+left,
+  `size` 648×639, `margin.bottom = panel.height + panel.margin` (40 px над
+  панелью задач), `KeyboardInteractivity::Exclusive` — ввод работает поверх
+  любого окна. Так как iced/softbuffer отдаёт только XRGB8888, для клика вне
+  панели добавлен внутренний режим `--backdrop`: прозрачный ARGB8888-слой
+  `Layer::Top` во весь выход на `layershellev`, который при нажатии шлёт
+  `dismiss` и выходит по закрытию stdin вместе с родителем. Escape, клик вне
+  панели, потеря фокуса и запуск закрывают меню; клик по панели не проваливается
+  в backdrop. Single-instance сокет `$XDG_RUNTIME_DIR/lumen-launcher.sock`:
+  повторный запуск (Super при открытом меню) отправляет `toggle` и закрывает
+  текущее меню, не открывая дубль; при выходе сокет удаляется.
+- **Запуск и CLI.** `desktop::launch_with_terminal` (разбор `Exec`, field codes,
+  `Terminal=true`, `Path`, терминал из конфига / `$TERMINAL` / `qterminal`),
+  `--query <TEXT>`, `--dmenu` (строки из stdin), `--config`, `--check-config`,
+  `--version`, `--help`. `app_icons.rs`/`desktop.rs`/`lumen-config` расширены
+  под лаунчер (`LauncherConfig`, резолвер иконок, общий запуск).
+- **Проверка во вложенном headless labwc (изолированные XDG, `vkbd`/`vptr`).**
+  Панель на месте 648×639 внизу слева над 40 px панелью задач; ввод `f i r e`
+  фильтрует список и показывает выделение; Escape закрывает; клик вне панели
+  закрывает лаунчер и backdrop; клик по пустому месту панели не закрывает;
+  клик по плитке запускает приложение и закрывает меню; повторный запуск
+  закрывает открытое меню; сокет и helper убираются после выхода.
+- **Замеры (release).** VmRSS лаунчера ≈ 21.3 МБ (VmHWM ≈ 24.6 МБ), backdrop
+  ≈ 6.7 МБ; 600 `.desktop`: загрузка 9.36 мс, поиск 0.46 мс; release-бинарник
+  ≈ 5.9 МиБ; тесты — 119; `./scripts/check.sh` зелёный.
+- **Доставка пользователю.** Release установлен в `~/.local/bin/lumen-launcher`;
+  в `~/.config/labwc/rc.xml` (бэкап `rc.xml.bak-lumen`) бинд `W` переведён с
+  LXQt fancymenu на `lumen-launcher`, добавлен `W-space`; конфиг перечитан
+  labwc через `SIGHUP`. Кнопка «Пуск» панели запускает `lumen-launcher` по PATH.
+
 ## Как продолжать работу
 
 1. Прочитать `README.md`, `ROADMAP.md`, `docs/ARCHITECTURE.md`, этот файл.
-2. Взять первую незакрытую задачу из `ROADMAP.md` (сейчас — Phase 3, лаунчер).
+2. Взять первую незакрытую задачу из `ROADMAP.md` (сейчас — Phase 4, уведомления и OSD).
 3. После изменений прогнать `./scripts/check.sh` и `cargo run -p lumen-ctl -- doctor`.
 4. Обновить чекбоксы в `ROADMAP.md` и запись в журнале этого файла.
 5. Закоммитить изменения в стиле Conventional Commits и запушить в `main`

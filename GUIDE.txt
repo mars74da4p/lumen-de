@@ -9,7 +9,9 @@ LUMEN — ГАЙД: КАК РАБОТАТЬ, КОДИТЬ И ТЕСТИРОВА�
 Phase 2 завершена: задачи, закреплённые приложения (в том числе перетаскиванием с
 рабочего стола), столы, батарея, звук, сеть, MPRIS-индикатор «сейчас играет»,
 зоны виджетов, обои и рабочий стол (с перемещением иконок, живым выделением
-резинкой и собственными меню) готовы. Дальше — Phase 3 (лаунчер).
+резинкой и собственными меню) готовы. Phase 3 завершена: лаунчер lumen-launcher —
+меню «Пуск» в стиле Windows 10 (.desktop-каталог, алфавитный список, плитки,
+fuzzy-поиск, история, --dmenu/--query, открытие по Super и кнопке панели).
 Остальные компоненты — заглушки.
 Часть команд ниже описывает рабочий цикл, который используется по мере появления кода.
 
@@ -390,12 +392,22 @@ X11/XFCE. Это нормально: для разработки мы можем
       и текстов меню;
   [x] CLI --version/--help/--config/--check-config.
 
-ЛАУНЧЕР (lumen-launcher)
-  [ ] открывается по Super / Super+Space;
-  [ ] ищет по .desktop из ~/.local/share/applications и /usr/share/applications;
-  [ ] Escape и клик вне закрывают;
-  [ ] приложения запускаются;
-  [ ] ввод с клавиатуры / IME работает.
+ЛАУНЧЕР (lumen-launcher) — Phase 3
+  [x] открывается по Super / Super+Space (бинды в rc.xml) и по кнопке «Пуск»;
+      повторный запуск закрывает открытое меню (single-instance сокет);
+  [x] меню «Пуск» в стиле Windows 10: панель 648×639, рейка 48 px, алфавитный
+      список приложений с секциями, сетка плиток 3×6 (закреплённые, избранные
+      с рабочего стола, недавние), compact-поиск, hover/выделение;
+  [x] ищет по .desktop из ~/.local/share/applications и XDG_DATA_DIRS с учётом
+      NoDisplay/Hidden/OnlyShowIn/NotShowIn и локализации Name[ru], fuzzy-поиск
+      с debounce, история запусков в launcher-history.toml;
+  [x] Escape, клик вне панели (прозрачный ARGB backdrop), потеря фокуса и запуск
+      приложения закрывают меню;
+  [x] приложения запускаются через .desktop (Exec field codes, Terminal=true);
+  [x] ввод с клавиатуры работает поверх других окон (KeyboardInteractivity::Exclusive);
+  [x] --dmenu, --query, --config, --check-config, --version/--help;
+  [x] поиск < 100 мс на 500+ .desktop (600 файлов: загрузка 9.4 мс, поиск 0.46 мс),
+      RSS release-процесса ≈ 21 МБ (цель ≤ 30 МБ).
 
 УВЕДОМЛЕНИЯ (lumen-notifyd)
   [ ] notify-send "тест" "привет" показывает уведомление;
@@ -517,5 +529,5 @@ RUST
 
         sudo pacman -S --needed foot wayland-utils grim slurp wl-clipboard
 
-  3. Phase 1 soak пройден, Phase 2 закрыта (включая MPRIS); дальше Phase 3 —
-     лаунчер (`lumen-launcher`: .desktop, fuzzy-поиск, иконки, запуск).
+  3. Phase 1 soak пройден, Phase 2 и Phase 3 (лаунчер `lumen-launcher`) закрыты;
+     дальше Phase 4 — уведомления (`lumen-notifyd`) и OSD (`lumen-osd`).

@@ -167,20 +167,26 @@
 
 ---
 
-## Phase 3 — Лаунчер (запланировано)
+## Phase 3 — Лаунчер (готово)
 
 **Девиз:** «Super → буква → приложение».
 
-- [ ] Парсинг `.desktop` из `XDG_DATA_DIRS` + `~/.local/share/applications`
-- [ ] Учёт `NoDisplay`, `Hidden`, `OnlyShowIn`/`NotShowIn`, локализации `Name[ru]`
-- [ ] Fuzzy-поиск (свой или `fuzzy-matcher`), debounce ввода
-- [ ] Иконки: тема иконок, PNG/SVG (`resvg`), кэш рендеров
+Статус на 2026-12-31: лаунчер реализован в стиле меню «Пуск» Windows 10 (панель
+648×639, левая рейка 48 px, список приложений по алфавиту, сетка плиток 3×6),
+открывается по Super и по кнопке «Пуск» панели, закрывается по Escape, клику вне
+панели и после запуска. Поиск на 600 `.desktop` — 0.46 мс, загрузка каталога —
+9.4 мс; RSS release-процесса лаунчера ≈ 21.3 МБ. Фаза закрыта.
+
+- [x] Парсинг `.desktop` из `XDG_DATA_DIRS` + `~/.local/share/applications`
+- [x] Учёт `NoDisplay`, `Hidden`, `OnlyShowIn`/`NotShowIn`, локализации `Name[ru]`
+- [x] Fuzzy-поиск (свой или `fuzzy-matcher`), debounce ввода
+- [x] Иконки: тема иконок, PNG/SVG (`resvg`), кэш рендеров
       (резолвер уже есть в `lumen-apps/src/app_icons.rs`, переиспользовать)
-- [ ] Layer-shell overlay + keyboard-exclusive, закрытие по Escape/клику вне
-- [ ] Запуск через `gio launch` или spawn с разбором `Exec` field codes
-- [ ] История запусков (частота × свежесть), закреплённые приложения
-- [ ] Режим `lumen-launcher --dmenu` для простых списков (опционально)
-- [ ] CLI: `lumen-launcher`, `lumen-launcher --query foo`
+- [x] Layer-shell overlay + keyboard-exclusive, закрытие по Escape/клику вне
+- [x] Запуск через `gio launch` или spawn с разбором `Exec` field codes
+- [x] История запусков (частота × свежесть), закреплённые приложения
+- [x] Режим `lumen-launcher --dmenu` для простых списков (опционально)
+- [x] CLI: `lumen-launcher`, `lumen-launcher --query foo`
 
 **Definition of Done:** лаунчер открывается по Super, находит приложение за < 100 мс
 на 500+ `.desktop`, корректно запускает и закрывается, RSS ≤ 30 МБ.

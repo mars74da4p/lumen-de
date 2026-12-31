@@ -48,7 +48,12 @@ wlroots, layer-shell, XWayland, темы и управление окнами. L
   сохранением позиций в `desktop.toml`, перетаскивание на панель закрепляет
   приложение в `pinned.toml`; резинка выделения по ЛКМ и собственные контекстные
   меню рабочего стола и иконок;
-- **лаунчер** (`lumen-launcher`) — `.desktop`-приложения, fuzzy-поиск, иконки;
+- **лаунчер** (`lumen-launcher`) — меню «Пуск» в стиле Windows 10: алфавитный
+  список `.desktop`-приложений, сетка плиток (закреплённые, избранные на
+  рабочем столе, недавние), fuzzy-поиск с debounce, иконки, история запусков,
+  `--dmenu` и `--query`; открывается по Super (клавиша в `rc.xml`) и по кнопке
+  «Пуск» панели, закрывается по Escape, клику вне панели и после запуска,
+  повторный запуск закрывает открытое меню (single-instance);
 - **уведомления** (`lumen-notifyd`) — `org.freedesktop.Notifications`, история, DND;
 - **OSD** (`lumen-osd`) — громкость и яркость;
 - **настройки** (`lumen-settings`) — редактор конфигов labwc и Lumen;
@@ -72,7 +77,7 @@ wlroots, layer-shell, XWayland, темы и управление окнами. L
 | `lumen-wallpaper` | готово | обои на `Layer::Background` каждого выхода: PNG/JPEG или цвет, fill/fit/stretch, hot reload, `SIGUSR1`, click-through |
 | `lumen-desktop` | готово | иконки `.desktop` из каталога рабочего стола на прозрачном `Layer::Bottom`: голубой hover/выделение, двойной клик — запуск, drag по сетке с `desktop.toml`, drag на панель — закрепление, резинка выделения, собственные меню рабочего стола и иконок, hot reload, `SIGUSR1` |
 | `lumen-session` | v0 | супервизор панели, обоев и рабочего стола: лог, независимый перезапуск с backoff, SIGTERM/SIGINT |
-| `lumen-launcher` | заглушка | Phase 3 |
+| `lumen-launcher` | готово | меню «Пуск» Windows 10 (панель 648×639, рейка, список по алфавиту, плитки, поиск, история, `--dmenu`), прозрачный backdrop для клика вне и single-instance сокет |
 | `lumen-notifyd` | заглушка | Phase 4 |
 | `lumen-osd` | заглушка | Phase 4 |
 | `lumen-settings` | заглушка | Phase 6 |
@@ -146,7 +151,7 @@ cargo run -p lumen-ctl -- version           # версия
 | 0 | **Bootstrap** — workspace, документация, конфиги, `lumen-ctl`, CI | готово |
 | 1 | **Panel** — layer-shell панель в стиле Windows 10, часы, hot reload, мульти-выход | готово (30-мин soak пройден) |
 | 2 | **Window ops** — задачи, рабочие столы, батарея, звук, сеть, MPRIS | готово (задачи с иконками, фильтр по активному столу, контекстное меню, закреплённые приложения, столы, батарея, звук, сеть, MPRIS «сейчас играет», зоны, обои и рабочий стол с перетаскиванием иконок) |
-| 3 | **Launcher** — `.desktop`, fuzzy-поиск, иконки | запланировано |
+| 3 | **Launcher** — `.desktop`, fuzzy-поиск, иконки | готово (меню «Пуск» Windows 10, поиск 0.46 мс на 600 `.desktop`, RSS ≈ 21 МБ) |
 | 4 | **Notifyd + OSD** — уведомления, история, DND, OSD | запланировано |
 | 5 | **Tray** — SNI + DBusMenu | запланировано |
 | 6 | **Session + Settings** — супервизор, GUI настроек, темы | запланировано |

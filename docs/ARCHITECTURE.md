@@ -57,7 +57,7 @@
 | `lumen-panel` | bin | 1–2, 5 | панель в стиле Windows 10: «Пуск», часы/дата, задачи (foreign-toplevel), закреплённые приложения (hot reload `pinned.toml`), рабочие столы (ext-workspace), батарея/звук/сеть (UPower, NM, PipeWire), MPRIS «сейчас играет», зоны виджетов, hot reload; позже трей | layer-shell на каждом выходе, inotify, `SIGUSR1`, `wlr-foreign-toplevel-management`, `ext-workspace-v1`, XDG `.desktop`, `pinned.toml`, SNI, UPower, NM, PipeWire, MPRIS |
 | `lumen-wallpaper` | bin | 2 | обои на `Layer::Background` каждого выхода: PNG/JPEG (fill/fit/stretch) или цвет, hot reload + `SIGUSR1`, click-through | layer-shell `Background`, Iced, inotify |
 | `lumen-desktop` | bin | 2 | иконки `.desktop` из каталога рабочего стола: колоночная сетка, голубой hover/выделение, двойной клик — запуск, drag по сетке с `desktop.toml`, drag на панель — закрепление в `pinned.toml`, резинка выделения, собственные меню рабочего стола и иконок, прозрачный ARGB8888-слой | layer-shell `Bottom`, `wl_shm` ARGB8888, `layershellev`, tiny-skia, resvg/usvg, cosmic-text, serde/toml |
-| `lumen-launcher` | bin | 3 | запуск `.desktop`, поиск, иконки | layer-shell overlay + keyboard-exclusive, XDG dirs |
+| `lumen-launcher` | bin | 3 | меню «Пуск» Windows 10: каталог `.desktop`, алфавитный список, плитки, fuzzy-поиск, история, запуск; `--dmenu`/`--query`/`--check-config` | `Layer::Overlay` + `KeyboardInteractivity::Exclusive`, прозрачный ARGB8888 backdrop на `Layer::Top` (клик вне), single-instance Unix-сокет в `$XDG_RUNTIME_DIR`, XDG dirs, `.desktop` |
 | `lumen-notifyd` | bin | 4 | уведомления, история, DND | `org.freedesktop.Notifications`, layer-shell overlay |
 | `lumen-osd` | bin | 4 | OSD громкость/яркость | layer-shell overlay + D-Bus/CLI триггеры |
 | `lumen-settings` | bin | 6 | GUI настроек labwc/Lumen/темы | обычное окно (XDG shell), чтение/запись XDG-конфигов |
@@ -78,8 +78,11 @@
   Флаги: `--panel <PATH>`, `--wallpaper <PATH>`, `--desktop <PATH>`, `--log <PATH>`.
 - **Никакого root:** всё работает от пользователя. Polkit-агент — отдельный компонент,
   не входит в ядро оболочки.
-- **Single instance:** панель/лаунчер/notifyd используют D-Bus name или lock-файл в
-  `$XDG_RUNTIME_DIR/lumen/`, чтобы не запускаться дважды.
+- **Single instance:** `lumen-launcher` слушает Unix-сокет
+  `$XDG_RUNTIME_DIR/lumen-launcher.sock`: повторный запуск (например, второй Super)
+  посылает `toggle` и открытое меню закрывается вместо появления дубля. Панель,
+  notifyd и остальные компоненты используют D-Bus name или lock-файл, чтобы не
+  запускаться дважды.
 - **Один бинарник = один крейт.** Общая логика — в `lumen-common`, `lumen-config`,
   `lumen-apps` и будущих `lumen-theme` / `lumen-ipc`.
 
@@ -88,7 +91,7 @@
 | Протокол | Кто использует | Статус в labwc |
 |---|---|---|
 | `wlr-layer-shell-unstable-v1` | панель, обои (`Background`), иконки рабочего стола (`Bottom`), лаунчер, notifyd, osd | поддерживается, основа всего |
-| `wl_shm` ARGB8888 | `lumen-desktop` (собственные буферы через `layershellev`) | поддерживается; softbuffer/iced даёт только XRGB8888, поэтому рабочий стол рисует сам |
+| `wl_shm` ARGB8888 | `lumen-desktop`, backdrop `lumen-launcher` (собственные буферы через `layershellev`) | поддерживается; softbuffer/iced даёт только XRGB8888, поэтому прозрачные слои рисуют сами |
 | `wlr-foreign-toplevel-management-unstable-v1` | панель (задачи, фокус) | поддерживается, используется в `lumen-panel/src/tasks.rs` |
 | `ext-workspace-v1` | панель (рабочие столы) | поддерживается, используется в `lumen-panel/src/workspaces.rs` (4 стола по умолчанию в `configs/labwc/rc.xml`) |
 | `zwlr-output-management-unstable-v1` | тесты масштабирования | поддерживается; используется только тестовым helper'ом вне репо |
@@ -354,6 +357,25 @@ hover/pressed светлеют); клик
 сворачивает все видимые окна, повторный — разворачивает свёрнутые этим
 действием (учёт ведётся в `tasks.rs`). Hover/pressed кнопки — полупрозрачная
 белая подсветка.
+
+### Лаунчер (Phase 3)
+
+`lumen-launcher` показывает панель «Пуск» 648×639 в стиле Windows 10 (рейка 48 px,
+поиск и алфавитный список приложений, сетка medium-плиток 96×96: закреплённые на
+панели, избранные с рабочего стола, недавние и остальные) на `Layer::Overlay`,
+anchor bottom+left, `KeyboardInteractivity::Exclusive`. Каталог `.desktop`
+загружается из `$XDG_DATA_HOME/applications` и `$XDG_DATA_DIRS/applications` с
+учётом `NoDisplay`/`Hidden`/`OnlyShowIn`/`NotShowIn` и локализованных имён;
+поиск — собственный fuzzy/substring-ранжировщик с debounce 55 мс, история
+запусков хранится в `launcher-history.toml` рядом с конфигом.
+
+Так как iced/softbuffer отдаёт только XRGB8888, клик вне панели ловит отдельный
+внутренний режим `lumen-launcher --backdrop`: прозрачный ARGB8888-слой
+`Layer::Top` во весь выход (через `layershellev`), который при первом нажатии
+сообщает родителю `dismiss` и завершается вместе с ним по закрытию stdin.
+Клавиатурный фокус удерживает сама панель (`Exclusive`), поэтому ввод работает
+поверх любого окна; Escape, клик вне панели, потеря фокуса и запуск приложения
+закрывают лаунчер.
 
 Риски и запасной план:
 - IME/`text-input-v3` и accessibility в Iced слабее, чем в GTK4;
