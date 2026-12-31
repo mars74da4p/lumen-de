@@ -923,7 +923,9 @@ release `lumen-panel` ≈ 6.8 МиБ; тесты — 88.
   прошла; скриншоты 656×639 и UI-сценарии drag проверены во вложенном headless
   labwc с изолированными XDG; тестовые процессы остановлены, тестовая раскладка
   восстановлена из бэкапа.
-- **Коммит:** `c4fdecd` (`fix(launcher): widen tile gap and refine folder drag`).
+- **Коммиты:** `c4fdecd` (`fix(launcher): widen tile gap and refine folder drag`),
+  `159cccd` (`docs: record 656 px launcher and folder drag`); CI run
+  `52972105035` — success.
 
 ## Как продолжать работу
 
