@@ -777,6 +777,9 @@ release `lumen-panel` ≈ 6.8 МиБ; тесты — 88.
   в `~/.config/labwc/rc.xml` (бэкап `rc.xml.bak-lumen`) бинд `W` переведён с
   LXQt fancymenu на `lumen-launcher`, добавлен `W-space`; конфиг перечитан
   labwc через `SIGHUP`. Кнопка «Пуск» панели запускает `lumen-launcher` по PATH.
+- **Коммиты:** `886f025` (`feat(launcher): add Windows 10 style Start menu`),
+  `f4e1785` (`docs: record Phase 3 completion and launcher status`); CI run
+  `52908227578` — success (fmt + clippy + test + release build).
 
 ## Как продолжать работу
 
