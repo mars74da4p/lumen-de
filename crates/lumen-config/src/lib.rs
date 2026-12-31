@@ -297,18 +297,14 @@ pub fn load(path: &Path) -> Result<Config, ConfigError> {
     from_toml(&text)
 }
 
-/// Loads a config or falls back to defaults, logging the reason to stderr.
+/// Loads a config or falls back to defaults. A missing file silently selects
+/// defaults (the config is optional); read, size and parse errors are logged
+/// to stderr.
 #[must_use]
 pub fn load_or_default(path: &Path) -> Config {
     match load(path) {
         Ok(config) => config,
-        Err(ConfigError::Io(err)) if err.kind() == io::ErrorKind::NotFound => {
-            eprintln!(
-                "[lumen-config] {} not found, using defaults",
-                path.display()
-            );
-            Config::default()
-        }
+        Err(ConfigError::Io(err)) if err.kind() == io::ErrorKind::NotFound => Config::default(),
         Err(err) => {
             eprintln!("[lumen-config] {}: {err}; using defaults", path.display());
             Config::default()
