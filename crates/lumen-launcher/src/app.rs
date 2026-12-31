@@ -2,9 +2,10 @@
 //!
 //! The surface is a compact `Layer::Overlay` panel anchored above the taskbar
 //! at the left edge, sized to the classic Windows 10 Start geometry
-//! (648×639 logical pixels). It is laid out like Windows 10 Start: a 48 px
+//! (656×639 logical pixels). It is laid out like Windows 10 Start: a 48 px
 //! navigation rail, a search box and alphabetical app list, and a 3-column
-//! grid of medium (96×96) tiles on the right. Typing filters the catalog with
+//! grid of medium (96×96) tiles on the right with an 8 px gap after the third
+//! column before the scrollbar gutter. Typing filters the catalog with
 //! a short debounce, Up/Down move the selection, Enter launches, and Escape,
 //! a click outside, or losing focus closes the launcher.
 
@@ -47,8 +48,9 @@ const FOLDER_RENAME_ID: &str = "lumen-launcher-folder-rename";
 const FOLDER_NAME_MAX_CHARS: usize = 48;
 /// Delay before applying typed text to the result list.
 const QUERY_DEBOUNCE: Duration = Duration::from_millis(55);
-/// Width of the Start panel in logical pixels (Windows 10 default).
-pub(crate) const PANEL_WIDTH: f32 = 648.0;
+/// Width of the Start panel in logical pixels (Windows 10 layout plus an
+/// 8 px trailing gap to the right of the third tile column).
+pub(crate) const PANEL_WIDTH: f32 = 656.0;
 /// Height of the Start panel in logical pixels (Windows 10 on 1080p).
 pub(crate) const PANEL_HEIGHT: f32 = 639.0;
 /// Width of the left navigation rail.
@@ -57,8 +59,9 @@ const RAIL_WIDTH: f32 = 48.0;
 const RAIL_BUTTON: f32 = 48.0;
 /// Side length of rail icons.
 const RAIL_ICON: f32 = 20.0;
-/// Width of the application list column. Leaves a 312 px tile area:
-/// three 96 px columns, two 8 px gaps and an 8 px trailing gutter.
+/// Width of the application list column. Leaves a 320 px tile area:
+/// three 96 px columns, two 8 px gaps, an 8 px trailing gap and an 8 px
+/// scrollbar gutter.
 const LIST_WIDTH: f32 = 288.0;
 /// Height of the search area above the list.
 const SEARCH_AREA_HEIGHT: f32 = 50.0;
@@ -78,6 +81,9 @@ const TILE_SIZE: f32 = 96.0;
 const TILE_GAP: f32 = 8.0;
 /// Horizontal and vertical distance between tile origins.
 const TILE_STEP: f32 = TILE_SIZE + TILE_GAP;
+/// Free space between the last tile column and the scrollbar gutter,
+/// matching the gap between columns.
+const TILE_TRAILING_GAP: f32 = TILE_GAP;
 /// Trailing gutter reserved for the tile scrollbar.
 const TILE_GUTTER: f32 = 8.0;
 /// Height of the scrollable tile viewport.
@@ -148,12 +154,14 @@ pub enum PowerAction {
 }
 
 /// Where a drag gesture started inside the launcher.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum DragSource {
     /// A row in the application list, keyed by catalog index.
     List(usize),
     /// A tile on the main tile grid, keyed by tile-record index.
     Tile(usize),
+    /// An app tile inside the currently open folder, keyed by desktop id.
+    FolderApp(String),
 }
 
 /// In-progress drag gesture from the list or the tile grid.
@@ -1195,7 +1203,7 @@ impl Launcher {
     }
 
     fn tile_grid_x(&self) -> f32 {
-        let inner_width = self.tile_area_width() - TILE_GUTTER;
+        let inner_width = self.tile_area_width() - TILE_TRAILING_GAP - TILE_GUTTER;
         let offset = ((inner_width - self.tile_grid_width()) / 2.0)
             .max(0.0)
             .floor();
@@ -1356,6 +1364,16 @@ impl Launcher {
         let row = (content_y / TILE_STEP).floor() as usize;
         let rem_y = content_y - row as f32 * TILE_STEP;
         let inside_y = rem_y <= TILE_SIZE;
+        // The leftmost strip of the first column is a drop gap before the
+        // first tile of the row, so a tile can be moved to the very front.
+        if col == 0 && rel_x < TILE_GAP {
+            let insertion_row = if inside_y { row } else { row + 1 };
+            let insertion = insertion_row.saturating_mul(columns).min(count);
+            return Some(TileHit {
+                existing: None,
+                insertion,
+            });
+        }
         let cell = row.saturating_mul(columns).saturating_add(col);
         if inside_x && inside_y && cell < count {
             return Some(TileHit {
@@ -1437,16 +1455,26 @@ impl Launcher {
             });
             return;
         }
-        if self.active_folder().is_none()
-            && let Some(hit) = self.tile_drop_target(point)
+        if let Some(hit) = self.tile_drop_target(point)
             && let Some(index) = hit.existing
         {
-            self.drag = Some(LauncherDrag {
-                source: DragSource::Tile(index),
-                start: point,
-                current: point,
-                active: false,
-            });
+            if self.active_folder().is_some() {
+                if let Some(id) = self.folder_app_id_at(index) {
+                    self.drag = Some(LauncherDrag {
+                        source: DragSource::FolderApp(id),
+                        start: point,
+                        current: point,
+                        active: false,
+                    });
+                }
+            } else {
+                self.drag = Some(LauncherDrag {
+                    source: DragSource::Tile(index),
+                    start: point,
+                    current: point,
+                    active: false,
+                });
+            }
         }
     }
 
@@ -1479,9 +1507,9 @@ impl Launcher {
         if !self.pointer_in_tile_area(point) {
             return;
         }
-        match drag.source {
+        match &drag.source {
             DragSource::List(app_index) => {
-                let Some(app) = self.catalog.get(app_index) else {
+                let Some(app) = self.catalog.get(*app_index) else {
                     return;
                 };
                 let id = app.entry.id.clone();
@@ -1497,22 +1525,148 @@ impl Launcher {
                 }
             }
             DragSource::Tile(record_index) => {
-                if self.active_folder().is_some() || record_index >= self.tile_records.len() {
+                if self.active_folder().is_some() || *record_index >= self.tile_records.len() {
                     return;
                 }
                 let Some(hit) = self.tile_drop_target(point) else {
-                    self.move_tile_record(record_index, self.tile_records.len());
+                    self.move_tile_record(*record_index, self.tile_records.len());
                     return;
                 };
                 match hit.existing {
-                    Some(existing) if existing != record_index => {
-                        self.merge_records(record_index, existing);
+                    Some(existing) if existing != *record_index => {
+                        self.merge_records(*record_index, existing);
                     }
                     Some(_) => {}
-                    None => self.move_tile_record(record_index, hit.insertion),
+                    None => self.move_tile_record(*record_index, hit.insertion),
+                }
+            }
+            DragSource::FolderApp(app_id) => {
+                let Some(folder_index) = self.active_folder() else {
+                    return;
+                };
+                // Dropping an app onto the folder header moves it out of the
+                // folder and returns to the main tile grid.
+                if point.y < FOLDER_HEADER {
+                    self.extract_folder_app(folder_index, app_id);
+                    return;
+                }
+                let Some(hit) = self.tile_drop_target(point) else {
+                    let end = self.tile_layout_len();
+                    self.reorder_folder_app(folder_index, app_id, "", Some(end));
+                    return;
+                };
+                if let Some(existing) = hit.existing {
+                    if let Some(target_id) = self.folder_app_id_at(existing)
+                        && !target_id.eq_ignore_ascii_case(app_id)
+                    {
+                        self.reorder_folder_app(folder_index, app_id, &target_id, None);
+                    }
+                } else {
+                    self.reorder_folder_app(folder_index, app_id, "", Some(hit.insertion));
                 }
             }
         }
+    }
+
+    /// Desktop id of the app at `resolved_index` in the open folder, using
+    /// the same resolved order as the rendered folder tiles.
+    fn folder_app_id_at(&self, resolved_index: usize) -> Option<String> {
+        let app_index = self.folder_apps().get(resolved_index).copied()?;
+        self.catalog.get(app_index).map(|app| app.entry.id.clone())
+    }
+
+    /// Moves an app inside the open folder to another tile (or gap).
+    fn reorder_folder_app(
+        &mut self,
+        folder_index: usize,
+        app_id: &str,
+        target_id: &str,
+        insertion: Option<usize>,
+    ) {
+        let Some(record) = self.tile_records.get(folder_index) else {
+            return;
+        };
+        let Some(from) = record
+            .apps
+            .iter()
+            .position(|known| known.eq_ignore_ascii_case(app_id))
+        else {
+            return;
+        };
+        let len = record.apps.len();
+        let to = if let Some(insertion) = insertion {
+            let resolved: Vec<&String> = record
+                .apps
+                .iter()
+                .filter(|id| self.resolve_app(id).is_some())
+                .collect();
+            let target_pos = resolved
+                .get(insertion)
+                .and_then(|id| {
+                    record
+                        .apps
+                        .iter()
+                        .position(|known| known.eq_ignore_ascii_case(id))
+                })
+                .unwrap_or(len);
+            if from < target_pos {
+                target_pos.saturating_sub(1)
+            } else {
+                target_pos
+            }
+        } else {
+            record
+                .apps
+                .iter()
+                .position(|known| known.eq_ignore_ascii_case(target_id))
+                .unwrap_or(from)
+        };
+        let final_index = to.min(len.saturating_sub(1));
+        if final_index == from {
+            return;
+        }
+        let Some(record) = self.tile_records.get_mut(folder_index) else {
+            return;
+        };
+        let moved = record.apps.remove(from);
+        record.apps.insert(final_index, moved);
+        self.after_tile_change();
+    }
+
+    /// Moves an app out of the open folder into a standalone tile right after
+    /// the folder, then returns to the main grid.
+    fn extract_folder_app(&mut self, folder_index: usize, app_id: &str) {
+        let Some(record) = self.tile_records.get(folder_index) else {
+            return;
+        };
+        let Some(position) = record
+            .apps
+            .iter()
+            .position(|known| known.eq_ignore_ascii_case(app_id))
+        else {
+            return;
+        };
+        if !record.is_folder() {
+            return;
+        }
+        let mut folder = record.clone();
+        let moved = folder.apps.remove(position);
+        if folder.apps.len() <= 1 {
+            folder.name.clear();
+        }
+        self.tile_records[folder_index] = folder;
+        let insert_at = (folder_index + 1).min(self.tile_records.len());
+        self.tile_records.insert(
+            insert_at,
+            TileRecord {
+                apps: vec![moved],
+                name: String::new(),
+            },
+        );
+        self.folder_open = None;
+        self.folder_rename = None;
+        self.tile_scroll = 0.0;
+        self.after_tile_change();
     }
 
     fn add_app_to_record(&mut self, index: usize, id: String) {
@@ -1543,6 +1697,9 @@ impl Launcher {
                 let mut kept = record;
                 kept.apps.retain(|known| !known.eq_ignore_ascii_case(&id));
                 if !kept.apps.is_empty() {
+                    if kept.apps.len() <= 1 {
+                        kept.name.clear();
+                    }
                     if new_folder == Some(i) {
                         new_folder = Some(records.len());
                     }
@@ -1924,7 +2081,7 @@ impl Launcher {
 
     fn tile_area(&self) -> Element<'_, Message> {
         let area_left = self.tile_area_left();
-        let inner_width = (PANEL_WIDTH - area_left - TILE_GUTTER).max(0.0);
+        let inner_width = (PANEL_WIDTH - area_left - TILE_TRAILING_GAP - TILE_GUTTER).max(0.0);
         let grid_width = self.tile_grid_width();
         let grid_offset = ((inner_width - grid_width) / 2.0).max(0.0).floor();
         let columns = self.tile_columns().max(1);
@@ -1971,7 +2128,18 @@ impl Launcher {
                     continue;
                 }
                 let cell: Element<'_, Message> = if folder_mode {
-                    self.tile(folder_apps[index], false, false)
+                    let app_index = folder_apps[index];
+                    let app_id = self
+                        .catalog
+                        .get(app_index)
+                        .map(|app| app.entry.id.as_str())
+                        .unwrap_or("");
+                    let dragged = drag.is_some_and(
+                        |drag| matches!(&drag.source, DragSource::FolderApp(id) if id == app_id),
+                    );
+                    let drop_target =
+                        drag.is_some_and(|drag| self.tile_is_drop_target(index, drag));
+                    self.tile(app_index, dragged, drop_target)
                 } else {
                     let record = &self.tile_records[index];
                     if record.is_folder() {
@@ -2034,8 +2202,8 @@ impl Launcher {
         if !self.pointer_in_tile_area(drag.current) {
             return false;
         }
-        match drag.source {
-            DragSource::List(_) | DragSource::Tile(_) => {
+        match &drag.source {
+            DragSource::List(_) | DragSource::Tile(_) | DragSource::FolderApp(_) => {
                 self.tile_drop_target(drag.current)
                     .and_then(|hit| hit.existing)
                     == Some(index)
@@ -3205,7 +3373,7 @@ mod tests {
 
     #[test]
     fn panel_geometry_matches_windows10_start() {
-        assert_eq!((PANEL_WIDTH, PANEL_HEIGHT), (648.0, 639.0));
+        assert_eq!((PANEL_WIDTH, PANEL_HEIGHT), (656.0, 639.0));
     }
 
     #[test]
@@ -3308,15 +3476,16 @@ mod tests {
     }
 
     #[test]
-    fn tile_grid_leaves_a_trailing_gutter_equal_to_the_column_gap() {
+    fn tile_grid_leaves_a_trailing_gap_and_scrollbar_gutter() {
         let mut state = state_with(catalog_n(4), &[], "", "gutter");
         assert_eq!(LIST_WIDTH, 288.0);
         assert_eq!(state.tile_area_left(), RAIL_WIDTH + LIST_WIDTH);
-        assert_eq!(state.tile_area_width(), 312.0);
+        assert_eq!(state.tile_area_width(), 320.0);
         let grid_right = state.tile_grid_x() + state.tile_grid_width();
         assert_eq!(state.tile_grid_width(), 3.0 * TILE_SIZE + 2.0 * TILE_GAP);
-        assert_eq!(PANEL_WIDTH - grid_right, TILE_GAP);
-        assert_eq!(PANEL_WIDTH - grid_right - TILE_GUTTER, 0.0);
+        assert_eq!(TILE_TRAILING_GAP, TILE_GAP);
+        assert_eq!(PANEL_WIDTH - grid_right, TILE_GAP + TILE_GUTTER);
+        assert_eq!(PANEL_WIDTH - grid_right - TILE_GUTTER, TILE_GAP);
         state.list_visible = false;
         assert_eq!(state.tile_columns(), 5);
         assert_eq!(state.tile_area_left(), RAIL_WIDTH);
@@ -3466,6 +3635,131 @@ mod tests {
         let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
         let _ = std::fs::remove_dir_all(state.tiles.path().parent().expect("temp dir"));
     }
+    #[test]
+    fn dragging_inside_an_open_folder_reorders_its_apps() {
+        let mut state = state_with(catalog_n(4), &[], "", "folder-reorder");
+        state.tile_records = vec![TileRecord {
+            apps: vec![
+                "app-00".to_string(),
+                "app-01".to_string(),
+                "app-02".to_string(),
+            ],
+            name: "Папка".to_string(),
+        }];
+        state.folder_open = Some(0);
+
+        // Drag the first tile onto the third: it lands at the third cell.
+        let from = tile_center(&state, 0);
+        let onto = tile_center(&state, 2);
+        let drag = LauncherDrag {
+            source: DragSource::FolderApp("app-00".to_string()),
+            start: from,
+            current: onto,
+            active: true,
+        };
+        state.finish_drag(&drag, onto);
+        assert_eq!(state.tile_records[0].apps, ["app-01", "app-02", "app-00"]);
+
+        // Drop the last tile into the gap between the first two cells.
+        let gap = Point::new(
+            state.tile_grid_x() + TILE_SIZE + TILE_GAP / 2.0,
+            state.tile_grid_top() + TILE_SIZE / 2.0,
+        );
+        let drag = LauncherDrag {
+            source: DragSource::FolderApp("app-00".to_string()),
+            start: from,
+            current: gap,
+            active: true,
+        };
+        state.finish_drag(&drag, gap);
+        assert_eq!(state.tile_records[0].apps, ["app-01", "app-00", "app-02"]);
+
+        // Drop the last tile on the left edge of the first column: it moves
+        // to the very front instead of merging with the first tile.
+        let front = Point::new(
+            state.tile_grid_x() + 2.0,
+            state.tile_grid_top() + TILE_SIZE / 2.0,
+        );
+        let drag = LauncherDrag {
+            source: DragSource::FolderApp("app-02".to_string()),
+            start: from,
+            current: front,
+            active: true,
+        };
+        state.finish_drag(&drag, front);
+        assert_eq!(state.tile_records[0].apps, ["app-02", "app-01", "app-00"]);
+
+        let saved = TileStore::load(state.tiles.path().to_path_buf());
+        let records = saved.records().expect("saved tile layout");
+        assert_eq!(records[0].apps, ["app-02", "app-01", "app-00"]);
+
+        let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
+        let _ = std::fs::remove_dir_all(state.tiles.path().parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn dragging_a_folder_app_onto_the_header_extracts_a_tile() {
+        let mut state = state_with(catalog_n(4), &[], "", "folder-extract");
+        state.tile_records = vec![
+            TileRecord {
+                apps: vec!["app-00".to_string(), "app-01".to_string()],
+                name: "Работа".to_string(),
+            },
+            TileRecord {
+                apps: vec!["app-02".to_string()],
+                name: String::new(),
+            },
+        ];
+        state.folder_open = Some(0);
+        let from = tile_center(&state, 0);
+        let header = Point::new(state.tile_grid_x() + 4.0, 20.0);
+        let drag = LauncherDrag {
+            source: DragSource::FolderApp("app-00".to_string()),
+            start: from,
+            current: header,
+            active: true,
+        };
+        state.finish_drag(&drag, header);
+        assert_eq!(state.folder_open, None);
+        assert_eq!(state.tile_records.len(), 3);
+        assert!(!state.tile_records[0].is_folder());
+        assert_eq!(state.tile_records[0].apps, ["app-01"]);
+        assert!(state.tile_records[0].name.is_empty());
+        assert_eq!(state.tile_records[1].apps, ["app-00"]);
+        assert_eq!(state.tile_records[2].apps, ["app-02"]);
+
+        let saved = TileStore::load(state.tiles.path().to_path_buf());
+        let records = saved.records().expect("saved tile layout");
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[1].apps, ["app-00"]);
+
+        let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
+        let _ = std::fs::remove_dir_all(state.tiles.path().parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn removing_an_app_from_a_two_app_folder_clears_the_folder_name() {
+        let mut state = state_with(catalog_n(3), &[], "", "folder-collapse");
+        state.tile_records = vec![
+            TileRecord {
+                apps: vec!["app-00".to_string(), "app-01".to_string()],
+                name: "Работа".to_string(),
+            },
+            TileRecord {
+                apps: vec!["app-02".to_string()],
+                name: String::new(),
+            },
+        ];
+        state.folder_open = Some(0);
+        state.add_app_to_record(1, "app-00".to_string());
+        assert_eq!(state.tile_records.len(), 2);
+        assert_eq!(state.tile_records[0].apps, ["app-01"]);
+        assert!(state.tile_records[0].name.is_empty());
+        assert_eq!(state.tile_records[1].apps, ["app-02", "app-00"]);
+        let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
+        let _ = std::fs::remove_dir_all(state.tiles.path().parent().expect("temp dir"));
+    }
+
     #[test]
     fn folder_title_renames_inline_and_persists() {
         let mut state = state_with(catalog_n(3), &[], "", "folder-rename");

@@ -186,6 +186,28 @@ struct PanelDrag {
     active: bool,
 }
 
+/// Taskbar order group that owns a dragged item.
+fn drag_group(item: &DragItem) -> DragGroup {
+    match item {
+        DragItem::Pinned(_) => DragGroup::Pinned,
+        DragItem::Task(_) => DragGroup::Task,
+    }
+}
+
+/// Moves a running task to `to` (clamped), returning whether the order changed.
+fn reorder_task_ids(ids: &mut Vec<u64>, task_id: u64, to: usize) -> bool {
+    let Some(from) = ids.iter().position(|id| *id == task_id) else {
+        return false;
+    };
+    let to = to.min(ids.len().saturating_sub(1));
+    if from == to {
+        return false;
+    }
+    let id = ids.remove(from);
+    ids.insert(to, id);
+    true
+}
+
 /// Distance in logical pixels before a press turns into a drag.
 const DRAG_THRESHOLD: f32 = 8.0;
 /// Width of the Start button in the panel.
@@ -657,13 +679,7 @@ impl Panel {
     /// Taskbar button under the dragged pointer of the same kind.
     fn drop_target(&self, drag: &PanelDrag) -> Option<PanelSlot> {
         let slot = self.slot_at(drag.current_x, self.config.panel.height as f32 / 2.0)?;
-        if slot.group
-            != match drag.item {
-                DragItem::Pinned(_) => DragGroup::Pinned,
-                DragItem::Task(_) => DragGroup::Task,
-            }
-            || slot.item == drag.item
-        {
+        if slot.group != drag_group(&drag.item) || slot.item == drag.item {
             return None;
         }
         Some(slot)
@@ -691,13 +707,7 @@ impl Panel {
                     .into_iter()
                     .map(|task| task.id)
                     .collect();
-                let Some(from) = ids.iter().position(|id| id == task_id) else {
-                    return;
-                };
-                let to = slot.index.min(ids.len().saturating_sub(1));
-                if from != to {
-                    let id = ids.remove(from);
-                    ids.insert(to, id);
+                if reorder_task_ids(&mut ids, *task_id, slot.index) {
                     self.task_order = ids;
                 }
             }
@@ -2319,5 +2329,47 @@ mod tests {
 
         running.app_id = String::new();
         assert!(!pin_matches_task(&by_desktop_id, &running));
+    }
+
+    #[test]
+    fn dragged_items_only_drop_within_their_own_group() {
+        assert_eq!(
+            drag_group(&DragItem::Pinned("app".into())),
+            DragGroup::Pinned
+        );
+        assert_eq!(drag_group(&DragItem::Task(7)), DragGroup::Task);
+
+        let pinned_slot = PanelSlot {
+            group: DragGroup::Pinned,
+            index: 0,
+            x: 0.0,
+            width: 48.0,
+            item: DragItem::Pinned("other".into()),
+        };
+        let task_slot = PanelSlot {
+            group: DragGroup::Task,
+            index: 0,
+            x: 48.0,
+            width: 200.0,
+            item: DragItem::Task(8),
+        };
+        assert_ne!(drag_group(&DragItem::Pinned("app".into())), task_slot.group);
+        assert_eq!(
+            drag_group(&DragItem::Pinned("app".into())),
+            pinned_slot.group
+        );
+    }
+
+    #[test]
+    fn reorder_task_ids_moves_and_clamps() {
+        let mut ids = vec![1, 2, 3];
+        assert!(reorder_task_ids(&mut ids, 1, 2));
+        assert_eq!(ids, [2, 3, 1]);
+        assert!(reorder_task_ids(&mut ids, 3, 0));
+        assert_eq!(ids, [3, 2, 1]);
+        assert!(!reorder_task_ids(&mut ids, 3, 0));
+        assert!(!reorder_task_ids(&mut ids, 99, 1));
+        assert!(reorder_task_ids(&mut ids, 3, 99));
+        assert_eq!(ids, [2, 1, 3]);
     }
 }
