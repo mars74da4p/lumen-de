@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 🩺 Run the Lumen doctor without installing anything globally.
+# Run the Lumen doctor without installing anything globally.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 

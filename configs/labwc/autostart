@@ -1,5 +1,5 @@
 #!/bin/sh
-# ⚡ Lumen session autostart — выполняется labwc после чтения rc.xml.
+# Lumen session autostart — выполняется labwc после чтения rc.xml.
 # labwc уже выставил WAYLAND_DISPLAY и (если собран с XWayland) DISPLAY.
 
 # Идентичность сессии для порталов, D-Bus и XDG-потребителей.

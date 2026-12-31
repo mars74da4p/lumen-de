@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 📦 Install Lumen starter configs into XDG directories, backing up existing files.
+# Install Lumen starter configs into XDG directories, backing up existing files.
 #
 #   ~/.config/labwc/{rc.xml,menu.xml,autostart,environment}
 #   ~/.config/lumen/config.toml            (only if absent)
@@ -30,10 +30,10 @@ install_file() {
     install -d "$(dirname "$dst")"
     backup "$dst"
     install -m 0644 "$src" "$dst"
-    echo "  ✅ $dst"
+    echo "  [ok] $dst"
 }
 
-echo "⚡ Lumen install-session"
+echo "Lumen install-session"
 echo
 
 for file in rc.xml menu.xml autostart environment; do
@@ -45,10 +45,10 @@ install_file "themes/Lumen/labwc/themerc" "$THEME_DIR/themerc"
 
 install -d "$LUMEN_DIR"
 if [ -e "$LUMEN_DIR/config.toml" ]; then
-    echo "  ⏭  $LUMEN_DIR/config.toml уже существует — не трогаем"
+    echo "  [skip] $LUMEN_DIR/config.toml уже существует — не трогаем"
 else
     install -m 0644 "configs/lumen/config.toml" "$LUMEN_DIR/config.toml"
-    echo "  ✅ $LUMEN_DIR/config.toml"
+    echo "  [ok] $LUMEN_DIR/config.toml"
 fi
 
 echo

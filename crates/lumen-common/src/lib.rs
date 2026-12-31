@@ -98,7 +98,7 @@ pub fn is_labwc_session() -> bool {
 /// One-line project banner.
 #[must_use]
 pub fn banner() -> String {
-    format!("⚡ {APP_NAME} v{VERSION} — ultralight Rust shell for labwc")
+    format!("{APP_NAME} v{VERSION} — ultralight Rust shell for labwc")
 }
 
 #[cfg(test)]
