@@ -10,7 +10,7 @@
 | Phase 1 — Panel POC | завершена: POC, multi-output, fractional scale, 30-мин soak пройден |
 | Phase 2 — Window ops | завершена: задачи, закреплённые приложения, столы, батарея, звук, сеть, MPRIS «сейчас играет», зоны виджетов, обои и рабочий стол готовы |
 | Phase 3 — Launcher | завершена: меню «Пуск» Windows 10, `.desktop`-каталог, fuzzy-поиск, история, плитки, backdrop и single-instance |
-| Workspace | 12 крейтов собираются, 119 тестов проходят |
+| Workspace | 12 крейтов собираются, 122 теста проходят |
 | CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), статус — во вкладке Actions |
 | Публичный репозиторий | https://github.com/mars74da4p/lumen-de |
 
@@ -18,13 +18,13 @@
 
 - `cargo fmt --all -- --check` — без замечаний.
 - `cargo clippy --workspace --all-targets -- -D warnings` — без предупреждений.
-- `cargo test --workspace` — 119 тестов: `lumen-apps` (14), `lumen-common` (3),
-  `lumen-config` (8), `lumen-desktop` (15), `lumen-launcher` (30),
+- `cargo test --workspace` — 122 теста: `lumen-apps` (15), `lumen-common` (3),
+  `lumen-config` (8), `lumen-desktop` (15), `lumen-launcher` (32),
   `lumen-panel` (34), `lumen-session` (8), `lumen-wallpaper` (7).
 - `cargo build --release --workspace` — собирается; release-бинарники:
-  `lumen-panel` ≈ 6.8 МиБ, `lumen-wallpaper` ≈ 5.8 МиБ, `lumen-desktop` ≈ 5.0 МиБ
-  (с `tiny-skia`, `resvg`, `cosmic-text`), `lumen-launcher` ≈ 5.9 МиБ
-  (Iced + tiny-skia + `layershellev`), `lumen-session` ≈ 441 КБ, `lumen-ctl` ≈ 291 КБ,
+  `lumen-panel` ≈ 7.1 МиБ, `lumen-wallpaper` ≈ 5.9 МиБ, `lumen-desktop` ≈ 5.3 МиБ
+  (с `tiny-skia`, `resvg`, `cosmic-text`), `lumen-launcher` ≈ 6.2 МиБ
+  (Iced + tiny-skia + `layershellev`), `lumen-session` ≈ 442 КБ, `lumen-ctl` ≈ 292 КБ,
   заглушки ≈ 279 КБ.
 - `lumen-ctl doctor` печатает отчёт об окружении, бинарниках и конфигах
   (включая `lumen-wallpaper` и `lumen-desktop`, без `swaybg`).
@@ -780,6 +780,45 @@ release `lumen-panel` ≈ 6.8 МиБ; тесты — 88.
 - **Коммиты:** `886f025` (`feat(launcher): add Windows 10 style Start menu`),
   `f4e1785` (`docs: record Phase 3 completion and launcher status`); CI run
   `52908227578` — success (fmt + clippy + test + release build).
+
+### 2026-12-31 — Полировка Phase 1–3 по итогам сценарных UI-тестов
+
+- **Сценарные UI-тесты (вложенный headless labwc, изолированные XDG,
+  `vkbd`/`vptr` из `/tmp/opencode/lumen-tools`, вне репо).**
+  - Панель и супервизор: `lumen-session` поднял `panel`/`wallpaper`/`desktop`
+    (первый кадр панели 5.5 мс); окно `qterminal` появилось в задачах,
+    контекстное меню задачи открылось и «Закрепить на панели» записало
+    `pinned.toml`, закреплённая кнопка запускает/сворачивает приложение;
+    переключение рабочих столов `ext-workspace-v1` работает; hot reload
+    `[panel]` (высота/цвет) и `[wallpaper]` (картинка/цвет) применяется без
+    перезапуска; `kill -9`/`SIGTERM` потомка перезапускает его через 1 с;
+    `SIGTERM` супервизора останавливает все компоненты и выходит без хвостов.
+  - Рабочий стол: контекстные меню пустого места и иконки, перетаскивание
+    иконки в другую колонку с сохранением `desktop.toml`, добавление и удаление
+    `.desktop` подхватываются hot reload.
+  - Лаунчер: открытие по `Super`, поиск и выделение, Enter запускает ровно один
+    процесс и пишет одну запись в `launcher-history.toml` (исправлен двойной
+    Enter), Escape/клик вне/Super-переключатель закрывают меню и убирают
+    backdrop, свёрнутый список плиток переключается кликом, `--dmenu` выбирает
+    строку, рейка «Документы»/«Изображения» открывает XDG-папку, а при её
+    отсутствии — `$HOME` (без ошибок `xdg-open`), пользовательский
+    `user-dirs.dirs` учитывается.
+- **Исправления и улучшения.**
+  - `lumen-launcher`: убран дублирующий `.on_submit` у поля поиска (Enter
+    обрабатывается один раз в `window_event`); рейка: «Домой» открывает
+    домашнюю папку, «Питание» запускает `wlogout`/`lxqt-leave` с fallback на
+    `labwc --exit` (раньше были no-op), поиск настроек расширен по id и
+    локализованным названиям (`Настройки`, `Параметры`, `Settings`, …).
+  - `lumen-apps`: XDG-порядок `XDG_DATA_HOME` → `XDG_DATA_DIRS`, рекурсивный
+    обход подкаталогов `.desktop` и shadowing по первому каталогу (включая
+    `Hidden=true`); общий парсер `user-dirs.dirs` для Documents/Pictures.
+  - `lumen-config`: отсутствие `config.toml` больше не пишет шум в лог.
+  - Из публичных файлов убраны эмодзи (`banner()`, комментарии конфигов и
+    скриптов, заголовок `docs/ARCHITECTURE.md`), вывод скриптов — `[ok]`/`[--]`.
+- **Проверки.** `cargo fmt --all -- --check`, clippy, 122 теста и release-сборка
+  (`-j 1` из-за нехватки памяти при LTO) — зелёные. Release-бинарники: `panel`
+  ≈ 7.1 МиБ, `wallpaper` ≈ 5.9 МиБ, `desktop` ≈ 5.3 МиБ, `launcher` ≈ 6.2 МиБ,
+  `session` ≈ 442 КБ.
 
 ## Как продолжать работу
 
