@@ -19,10 +19,12 @@ use std::time::Duration;
 
 use iced::font::Weight;
 use iced::widget::canvas;
-use iced::widget::{button, column, container, image, row, space, svg, text, text_input};
+use iced::widget::{
+    button, column, container, image, mouse_area, opaque, row, space, stack, svg, text, text_input,
+};
 use iced::{
-    Alignment, Background, Border, Color, Element, Font, Length, Padding, Shadow, Subscription,
-    Task, Theme,
+    Alignment, Background, Border, Color, Element, Font, Length, Padding, Point, Rectangle,
+    Renderer, Shadow, Subscription, Task, Theme,
 };
 use iced_layershell::to_layer_message;
 use lumen_apps::app_icons::{self, AppIcon};
@@ -35,6 +37,7 @@ use crate::catalog::LauncherApp;
 use crate::history::{self, LaunchHistory};
 use crate::icons::{RailIcon, RailIconKind};
 use crate::search::{self, Candidate};
+use crate::tiles::{TileRecord, TileStore};
 
 /// Widget id of the search field, used to focus it automatically.
 const INPUT_ID: &str = "lumen-launcher-search";
@@ -50,8 +53,9 @@ const RAIL_WIDTH: f32 = 48.0;
 const RAIL_BUTTON: f32 = 48.0;
 /// Side length of rail icons.
 const RAIL_ICON: f32 = 20.0;
-/// Width of the application list column.
-const LIST_WIDTH: f32 = 296.0;
+/// Width of the application list column. Leaves a 312 px tile area:
+/// three 96 px columns, two 8 px gaps and an 8 px trailing gutter.
+const LIST_WIDTH: f32 = 288.0;
 /// Height of the search area above the list.
 const SEARCH_AREA_HEIGHT: f32 = 50.0;
 /// Height of the search input itself.
@@ -68,6 +72,20 @@ const ERROR_HEIGHT: f32 = 24.0;
 const TILE_SIZE: f32 = 96.0;
 /// Gap between tiles.
 const TILE_GAP: f32 = 8.0;
+/// Horizontal and vertical distance between tile origins.
+const TILE_STEP: f32 = TILE_SIZE + TILE_GAP;
+/// Trailing gutter reserved for the tile scrollbar.
+const TILE_GUTTER: f32 = 8.0;
+/// Height of the scrollable tile viewport.
+const TILE_VIEW_HEIGHT: f32 = TILE_ROWS as f32 * TILE_SIZE + (TILE_ROWS - 1) as f32 * TILE_GAP;
+/// Height of the folder header inside the tile area.
+const FOLDER_HEADER: f32 = 44.0;
+/// Width of the scrollbar thumb.
+const SCROLLBAR_WIDTH: f32 = 4.0;
+/// Minimum height of the scrollbar thumb.
+const SCROLLBAR_MIN_THUMB: f32 = 24.0;
+/// Distance in pixels before a press becomes a drag gesture.
+const DRAG_THRESHOLD: f32 = 6.0;
 /// Medium tile icon size.
 const TILE_ICON_SIZE: f32 = 36.0;
 /// Number of tile columns when the app list is visible.
@@ -110,6 +128,56 @@ pub enum RailAction {
     Settings,
     /// Open the session power/logout helper.
     Power,
+}
+
+/// Action chosen in the built-in power flyout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerAction {
+    /// Suspend the system.
+    Sleep,
+    /// Power the machine off.
+    Shutdown,
+    /// Reboot the machine.
+    Reboot,
+    /// End the current graphical session.
+    Logout,
+}
+
+/// Where a drag gesture started inside the launcher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DragSource {
+    /// A row in the application list, keyed by catalog index.
+    List(usize),
+    /// A tile on the main tile grid, keyed by tile-record index.
+    Tile(usize),
+}
+
+/// In-progress drag gesture from the list or the tile grid.
+#[derive(Debug, Clone)]
+struct LauncherDrag {
+    source: DragSource,
+    start: Point,
+    current: Point,
+    /// Becomes `true` once the pointer moves past `DRAG_THRESHOLD`.
+    active: bool,
+}
+
+/// Result of hit-testing the pointer against the tile grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TileHit {
+    /// Existing tile under the pointer, if any.
+    existing: Option<usize>,
+    /// Index where a dropped item would be inserted.
+    insertion: usize,
+}
+
+/// Geometry of the vertical tile scrollbar in panel coordinates.
+#[derive(Debug, Clone, Copy)]
+struct ScrollbarMetrics {
+    track_top: f32,
+    track_height: f32,
+    thumb_top: f32,
+    thumb_height: f32,
 }
 
 /// Where the launcher gets its entries from.
@@ -184,10 +252,28 @@ pub enum Message {
     ToggleList,
     /// Run a navigation rail action.
     Rail(RailAction),
-    /// Scroll the app list by the given number of pixels (positive = up).
+    /// Scroll the list or tile area by the given number of pixels (positive = up).
     ScrollBy(f32),
-    /// Close the launcher (Escape or focus lost).
+    /// Close the launcher, folder view or power flyout (Escape or focus lost).
     Dismiss,
+    /// The pointer moved over the launcher surface.
+    CursorMoved(Point),
+    /// The pointer left the launcher surface.
+    CursorLeft,
+    /// The left pointer button was pressed on the launcher surface.
+    PointerPressed,
+    /// The left pointer button was released on the launcher surface.
+    PointerReleased,
+    /// Open a tile folder in the tile area.
+    OpenFolder(usize),
+    /// Return from the open folder to the main tile grid.
+    CloseFolder,
+    /// Toggle the built-in power flyout.
+    TogglePowerMenu,
+    /// Close the power flyout without running an action.
+    ClosePowerMenu,
+    /// Run a power action from the flyout.
+    Power(PowerAction),
 }
 
 /// Launcher application state.
@@ -204,9 +290,26 @@ pub struct Launcher {
     selected: usize,
     selection_visible: bool,
     rows: Vec<ResultRow>,
+    /// Automatic tile order derived from pinned, favorites, recent and rest.
     tile_apps: Vec<usize>,
+    /// Persistent tile layout (single tiles and folders).
+    tiles: TileStore,
+    tile_records: Vec<TileRecord>,
     list_visible: bool,
     list_scroll: f32,
+    tile_scroll: f32,
+    /// Folder currently opened in the tile area, as an index into `tile_records`.
+    folder_open: Option<usize>,
+    /// Whether the built-in power flyout is open.
+    power_menu: bool,
+    /// Last pointer position inside the launcher surface.
+    cursor: Option<Point>,
+    /// Active or pending drag from the list or tile grid.
+    drag: Option<LauncherDrag>,
+    /// Pointer offset within the scrollbar thumb while dragging it.
+    scrollbar_drag: Option<f32>,
+    /// Ignore the button activation emitted right after a drag gesture.
+    suppress_click: bool,
     error: Option<String>,
     /// Icon lookup results for desktop ids that have been shown so far.
     icons: HashMap<String, Option<AppIcon>>,
@@ -274,8 +377,17 @@ impl Launcher {
             selection_visible,
             rows: Vec::new(),
             tile_apps: Vec::new(),
+            tiles: TileStore::load(config_path.with_file_name("launcher-tiles.toml")),
+            tile_records: Vec::new(),
             list_visible: true,
             list_scroll: 0.0,
+            tile_scroll: 0.0,
+            folder_open: None,
+            power_menu: false,
+            cursor: None,
+            drag: None,
+            scrollbar_drag: None,
+            suppress_click: false,
             error: None,
             icons: HashMap::new(),
             backdrop_stdin: None,
@@ -327,8 +439,25 @@ impl Launcher {
                     Task::none()
                 }
             }
-            Message::WindowClosed | Message::Dismiss => iced::exit(),
+            Message::WindowClosed => iced::exit(),
+            Message::Dismiss => {
+                if self.power_menu {
+                    self.power_menu = false;
+                    Task::none()
+                } else if self.folder_open.is_some() {
+                    self.close_folder();
+                    Task::none()
+                } else {
+                    iced::exit()
+                }
+            }
             Message::QueryChanged(query) => {
+                if self.power_menu {
+                    return Task::none();
+                }
+                if !query.trim().is_empty() && self.folder_open.is_some() {
+                    self.close_folder();
+                }
                 self.selection_visible = !query.trim().is_empty();
                 self.on_query_changed(query)
             }
@@ -342,7 +471,7 @@ impl Launcher {
                 Task::none()
             }
             Message::SelectPrev => {
-                if !self.rows.is_empty() {
+                if !self.power_menu && !self.rows.is_empty() {
                     self.selection_visible = true;
                     self.selected = if self.selected == 0 {
                         self.rows.len() - 1
@@ -354,31 +483,119 @@ impl Launcher {
                 Task::none()
             }
             Message::SelectNext => {
-                if !self.rows.is_empty() {
+                if !self.power_menu && !self.rows.is_empty() {
                     self.selection_visible = true;
                     self.selected = (self.selected + 1) % self.rows.len();
                     self.ensure_selected_visible();
                 }
                 Task::none()
             }
-            Message::ActivateSelected => self.activate_selected(),
-            Message::Activate(target) => self.activate(target),
+            Message::ActivateSelected => {
+                if self.power_menu {
+                    Task::none()
+                } else {
+                    self.activate_selected()
+                }
+            }
+            Message::Activate(target) => {
+                if self.consume_suppressed_click() || self.power_menu {
+                    Task::none()
+                } else {
+                    self.activate(target)
+                }
+            }
+            Message::OpenFolder(index) => {
+                if self.consume_suppressed_click() || self.power_menu {
+                    return Task::none();
+                }
+                if self
+                    .tile_records
+                    .get(index)
+                    .is_some_and(TileRecord::is_folder)
+                {
+                    self.folder_open = Some(index);
+                    self.tile_scroll = 0.0;
+                    self.ensure_icons();
+                }
+                Task::none()
+            }
+            Message::CloseFolder => {
+                self.close_folder();
+                Task::none()
+            }
             Message::ToggleList => {
                 self.list_visible = !self.list_visible;
+                self.clamp_tile_scroll();
                 self.ensure_icons();
                 Task::none()
             }
             Message::Rail(action) => self.run_rail_action(action),
             Message::ScrollBy(delta) => {
-                let max = self.max_scroll();
-                self.list_scroll = (self.list_scroll - delta).clamp(0.0, max);
-                self.ensure_icons();
+                if self.power_menu {
+                    return Task::none();
+                }
+                if self
+                    .cursor
+                    .is_some_and(|point| self.pointer_in_tile_area(point))
+                {
+                    self.scroll_tiles_by(delta);
+                } else {
+                    let max = self.max_scroll();
+                    self.list_scroll = (self.list_scroll - delta).clamp(0.0, max);
+                    self.ensure_icons();
+                }
                 Task::none()
             }
+            Message::CursorMoved(position) => {
+                self.cursor = Some(position);
+                self.handle_cursor_moved(position);
+                Task::none()
+            }
+            Message::CursorLeft => {
+                self.cursor = None;
+                Task::none()
+            }
+            Message::PointerPressed => {
+                self.handle_pointer_pressed();
+                Task::none()
+            }
+            Message::PointerReleased => {
+                self.handle_pointer_released();
+                Task::none()
+            }
+            Message::TogglePowerMenu => {
+                self.power_menu = !self.power_menu;
+                if self.power_menu {
+                    self.drag = None;
+                    self.scrollbar_drag = None;
+                }
+                Task::none()
+            }
+            Message::ClosePowerMenu => {
+                self.power_menu = false;
+                Task::none()
+            }
+            Message::Power(action) => self.run_power_action(action),
             // Layer-shell control messages generated by `to_layer_message`
             // are handled by the runtime.
             _ => Task::none(),
         }
+    }
+
+    fn consume_suppressed_click(&mut self) -> bool {
+        if self.suppress_click {
+            self.suppress_click = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn close_folder(&mut self) {
+        self.folder_open = None;
+        self.tile_scroll = 0.0;
+        self.clamp_tile_scroll();
+        self.ensure_icons();
     }
 
     fn on_query_changed(&mut self, query: String) -> Task<Message> {
@@ -468,7 +685,14 @@ impl Launcher {
                 };
                 self.launch_app(index)
             }
-            RailAction::Power => self.open_power_menu(),
+            RailAction::Power => {
+                self.power_menu = !self.power_menu;
+                if self.power_menu {
+                    self.drag = None;
+                    self.scrollbar_drag = None;
+                }
+                Task::none()
+            }
         }
     }
 
@@ -494,23 +718,22 @@ impl Launcher {
         iced::exit()
     }
 
-    /// Opens the first available session/logout dialog. Falls back to asking
-    /// labwc to end the session when no helper is installed.
-    fn open_power_menu(&self) -> Task<Message> {
-        for program in ["wlogout", "lxqt-leave"] {
-            match Command::new(program).spawn() {
-                Ok(_) => return iced::exit(),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(err) => {
-                    eprintln!("[lumen-launcher] failed to start {program}: {err}");
-                    return Task::none();
-                }
-            }
-        }
-        match Command::new("labwc").arg("--exit").spawn() {
-            Ok(_) => iced::exit(),
+    /// Runs an action chosen in the built-in power flyout.
+    fn run_power_action(&mut self, action: PowerAction) -> Task<Message> {
+        let result = match action {
+            PowerAction::Sleep => spawn_system_command("suspend"),
+            PowerAction::Shutdown => spawn_system_command("poweroff"),
+            PowerAction::Reboot => spawn_system_command("reboot"),
+            PowerAction::Logout => Command::new("labwc")
+                .arg("--exit")
+                .spawn()
+                .map(|_| ())
+                .map_err(|err| format!("labwc --exit: {err}")),
+        };
+        match result {
+            Ok(()) => iced::exit(),
             Err(err) => {
-                eprintln!("[lumen-launcher] failed to end session: {err}");
+                eprintln!("[lumen-launcher] power action failed: {err}");
                 Task::none()
             }
         }
@@ -553,6 +776,8 @@ impl Launcher {
     fn rebuild_tiles(&mut self) {
         if !matches!(self.source, Source::Applications) {
             self.tile_apps.clear();
+            self.tile_records.clear();
+            self.tile_scroll = 0.0;
             return;
         }
         let mut order = Vec::new();
@@ -596,6 +821,29 @@ impl Launcher {
             }
         }
         self.tile_apps = order;
+        match self.tiles.records() {
+            Some(records) => self.tile_records = records.to_vec(),
+            None => {
+                self.tile_records = self
+                    .tile_apps
+                    .iter()
+                    .filter_map(|&index| self.catalog.get(index))
+                    .map(|app| TileRecord {
+                        apps: vec![app.entry.id.clone()],
+                        name: String::new(),
+                    })
+                    .collect();
+            }
+        }
+        if let Some(index) = self.folder_open
+            && !self
+                .tile_records
+                .get(index)
+                .is_some_and(TileRecord::is_folder)
+        {
+            self.folder_open = None;
+        }
+        self.clamp_tile_scroll();
     }
 
     fn rebuild_results(&mut self) {
@@ -769,10 +1017,21 @@ impl Launcher {
                 ids.push(app.entry.id.clone());
             }
         }
-        let tile_limit = self.tile_limit();
-        for &index in self.tile_apps.iter().take(tile_limit) {
-            if let Some(app) = self.catalog.get(index) {
-                ids.push(app.entry.id.clone());
+        let (start, end) = self.visible_tile_range();
+        if self.active_folder().is_some() {
+            let apps = self.folder_apps();
+            for &index in apps.iter().take(end).skip(start) {
+                if let Some(app) = self.catalog.get(index) {
+                    ids.push(app.entry.id.clone());
+                }
+            }
+        } else {
+            for record in self.tile_records.iter().take(end).skip(start) {
+                for id in &record.apps {
+                    if self.resolve_app(id).is_some() {
+                        ids.push(id.clone());
+                    }
+                }
             }
         }
         for id in ids {
@@ -788,19 +1047,501 @@ impl Launcher {
         }
     }
 
-    fn tile_limit(&self) -> usize {
-        if self.list_visible {
-            TILE_COLUMNS * TILE_ROWS
-        } else {
-            TILE_COLUMNS_WIDE * TILE_ROWS
-        }
-    }
-
     fn tile_columns(&self) -> usize {
         if self.list_visible {
             TILE_COLUMNS
         } else {
             TILE_COLUMNS_WIDE
+        }
+    }
+
+    fn resolve_app(&self, id: &str) -> Option<usize> {
+        self.catalog
+            .iter()
+            .position(|app| app.entry.id.eq_ignore_ascii_case(id))
+    }
+
+    /// Index of the folder currently shown in the tile area, if it exists.
+    fn active_folder(&self) -> Option<usize> {
+        self.folder_open.filter(|&index| {
+            self.tile_records
+                .get(index)
+                .is_some_and(TileRecord::is_folder)
+        })
+    }
+
+    /// Catalog indices of the applications inside the open folder.
+    fn folder_apps(&self) -> Vec<usize> {
+        self.active_folder()
+            .and_then(|index| self.tile_records.get(index))
+            .map(|record| {
+                record
+                    .apps
+                    .iter()
+                    .filter_map(|id| self.resolve_app(id))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn tile_header_height(&self) -> f32 {
+        if self.active_folder().is_some() {
+            FOLDER_HEADER
+        } else {
+            0.0
+        }
+    }
+
+    fn tile_area_left(&self) -> f32 {
+        RAIL_WIDTH + if self.list_visible { LIST_WIDTH } else { 0.0 }
+    }
+
+    fn tile_area_width(&self) -> f32 {
+        PANEL_WIDTH - self.tile_area_left()
+    }
+
+    fn tile_grid_width(&self) -> f32 {
+        let columns = self.tile_columns() as f32;
+        columns * TILE_SIZE + (columns - 1.0) * TILE_GAP
+    }
+
+    fn tile_grid_x(&self) -> f32 {
+        let inner_width = self.tile_area_width() - TILE_GUTTER;
+        let offset = ((inner_width - self.tile_grid_width()) / 2.0)
+            .max(0.0)
+            .floor();
+        self.tile_area_left() + offset
+    }
+
+    fn tile_grid_top(&self) -> f32 {
+        TILE_PADDING_TOP + self.tile_header_height()
+    }
+
+    fn tile_viewport_height(&self) -> f32 {
+        (TILE_VIEW_HEIGHT - self.tile_header_height()).max(1.0)
+    }
+
+    fn tile_layout_len(&self) -> usize {
+        if self.active_folder().is_some() {
+            self.folder_apps().len()
+        } else {
+            self.tile_records.len()
+        }
+    }
+
+    fn tile_content_height(&self) -> f32 {
+        let count = self.tile_layout_len();
+        if count == 0 {
+            return 0.0;
+        }
+        let columns = self.tile_columns().max(1);
+        let rows = count.div_ceil(columns);
+        rows as f32 * TILE_SIZE + (rows - 1) as f32 * TILE_GAP
+    }
+
+    fn tile_max_scroll(&self) -> f32 {
+        (self.tile_content_height() - self.tile_viewport_height()).max(0.0)
+    }
+
+    fn clamp_tile_scroll(&mut self) {
+        self.tile_scroll = self.tile_scroll.clamp(0.0, self.tile_max_scroll());
+    }
+
+    fn scroll_tiles_by(&mut self, delta: f32) {
+        self.tile_scroll = (self.tile_scroll - delta).clamp(0.0, self.tile_max_scroll());
+        self.ensure_icons();
+    }
+
+    fn visible_tile_range(&self) -> (usize, usize) {
+        let count = self.tile_layout_len();
+        if count == 0 {
+            return (0, 0);
+        }
+        let columns = self.tile_columns().max(1);
+        let start_row = (self.tile_scroll / TILE_STEP).floor() as usize;
+        let visible_rows = (self.tile_viewport_height() / TILE_STEP).ceil() as usize + 1;
+        let start = start_row.saturating_mul(columns).min(count);
+        let end = start_row
+            .saturating_add(visible_rows)
+            .saturating_mul(columns)
+            .min(count);
+        (start, end)
+    }
+
+    fn scrollbar_metrics(&self) -> Option<ScrollbarMetrics> {
+        let content = self.tile_content_height();
+        let viewport = self.tile_viewport_height();
+        if content <= viewport + 0.5 {
+            return None;
+        }
+        let header = self.tile_header_height();
+        let track_top = TILE_PADDING_TOP + header;
+        let track_height = (TILE_VIEW_HEIGHT - header).max(1.0);
+        let thumb_height = (track_height * viewport / content)
+            .clamp(SCROLLBAR_MIN_THUMB.min(track_height), track_height);
+        let travel = (track_height - thumb_height).max(0.0);
+        let max_scroll = self.tile_max_scroll();
+        let ratio = if max_scroll > 0.0 {
+            (self.tile_scroll / max_scroll).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let thumb_top = track_top + travel * ratio;
+        Some(ScrollbarMetrics {
+            track_top,
+            track_height,
+            thumb_top,
+            thumb_height,
+        })
+    }
+
+    fn pointer_in_tile_area(&self, point: Point) -> bool {
+        point.x >= self.tile_area_left()
+            && point.x <= PANEL_WIDTH
+            && point.y >= 0.0
+            && point.y <= PANEL_HEIGHT
+    }
+
+    fn list_row_at(&self, point: Point) -> Option<usize> {
+        if !self.list_visible
+            || point.x < RAIL_WIDTH
+            || point.x > RAIL_WIDTH + LIST_WIDTH
+            || point.y < 0.0
+            || point.y > PANEL_HEIGHT
+        {
+            return None;
+        }
+        let error = if self.error.is_some() {
+            ERROR_HEIGHT
+        } else {
+            0.0
+        };
+        let list_top = SEARCH_AREA_HEIGHT + error;
+        if point.y < list_top {
+            return None;
+        }
+        let content_y = point.y - list_top + self.list_scroll;
+        let (entries, _) = self.list_layout();
+        entries.into_iter().find_map(|entry| match entry {
+            ListEntry::Row {
+                index, top, height, ..
+            } if content_y >= top && content_y < top + height => Some(index),
+            _ => None,
+        })
+    }
+
+    fn tile_drop_target(&self, point: Point) -> Option<TileHit> {
+        if !self.pointer_in_tile_area(point) {
+            return None;
+        }
+        let grid_x = self.tile_grid_x();
+        let grid_right = grid_x + self.tile_grid_width();
+        let grid_top = self.tile_grid_top();
+        let viewport = self.tile_viewport_height();
+        if point.x < grid_x
+            || point.x >= grid_right
+            || point.y < grid_top
+            || point.y >= grid_top + viewport
+        {
+            return None;
+        }
+        let count = self.tile_layout_len();
+        let columns = self.tile_columns().max(1);
+        let rel_x = point.x - grid_x;
+        let col = ((rel_x / TILE_STEP).floor() as usize).min(columns - 1);
+        let rem_x = rel_x - col as f32 * TILE_STEP;
+        let inside_x = rem_x <= TILE_SIZE;
+        let content_y = point.y - grid_top + self.tile_scroll;
+        if content_y < 0.0 {
+            return Some(TileHit {
+                existing: None,
+                insertion: 0,
+            });
+        }
+        let row = (content_y / TILE_STEP).floor() as usize;
+        let rem_y = content_y - row as f32 * TILE_STEP;
+        let inside_y = rem_y <= TILE_SIZE;
+        let cell = row.saturating_mul(columns).saturating_add(col);
+        if inside_x && inside_y && cell < count {
+            return Some(TileHit {
+                existing: Some(cell),
+                insertion: cell,
+            });
+        }
+        let insert_col = if inside_x { col } else { col + 1 };
+        let insert_row = if inside_y { row } else { row + 1 };
+        let insertion = insert_row
+            .saturating_mul(columns)
+            .saturating_add(insert_col)
+            .min(count);
+        Some(TileHit {
+            existing: None,
+            insertion,
+        })
+    }
+
+    fn handle_cursor_moved(&mut self, position: Point) {
+        if let Some(offset) = self.scrollbar_drag {
+            self.scroll_from_thumb(position.y, offset);
+        }
+        if let Some(drag) = &mut self.drag {
+            drag.current = position;
+            if !drag.active {
+                let dx = position.x - drag.start.x;
+                let dy = position.y - drag.start.y;
+                if (dx * dx + dy * dy).sqrt() >= DRAG_THRESHOLD {
+                    drag.active = true;
+                    self.suppress_click = true;
+                }
+            }
+        }
+    }
+
+    fn handle_pointer_pressed(&mut self) {
+        self.suppress_click = false;
+        if self.power_menu {
+            return;
+        }
+        let Some(point) = self.cursor else {
+            return;
+        };
+        if let Some(metrics) = self.scrollbar_metrics()
+            && point.x >= PANEL_WIDTH - TILE_GUTTER
+            && point.y >= metrics.track_top
+            && point.y <= metrics.track_top + metrics.track_height
+        {
+            let inside =
+                point.y >= metrics.thumb_top && point.y <= metrics.thumb_top + metrics.thumb_height;
+            let offset = if inside {
+                point.y - metrics.thumb_top
+            } else {
+                metrics.thumb_height / 2.0
+            };
+            self.scrollbar_drag = Some(offset);
+            if !inside {
+                self.scroll_from_thumb(point.y, offset);
+            }
+            return;
+        }
+        if let Some(row_index) = self.list_row_at(point)
+            && let Some(Target::App(app_index)) = self.rows.get(row_index).map(|row| row.target)
+        {
+            self.drag = Some(LauncherDrag {
+                source: DragSource::List(app_index),
+                start: point,
+                current: point,
+                active: false,
+            });
+            return;
+        }
+        if self.active_folder().is_none()
+            && let Some(hit) = self.tile_drop_target(point)
+            && let Some(index) = hit.existing
+        {
+            self.drag = Some(LauncherDrag {
+                source: DragSource::Tile(index),
+                start: point,
+                current: point,
+                active: false,
+            });
+        }
+    }
+
+    fn handle_pointer_released(&mut self) {
+        if self.scrollbar_drag.take().is_some() {
+            return;
+        }
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        if !drag.active {
+            return;
+        }
+        let point = self.cursor.unwrap_or(drag.current);
+        self.suppress_click = true;
+        self.finish_drag(&drag, point);
+    }
+
+    fn scroll_from_thumb(&mut self, pointer_y: f32, grab_offset: f32) {
+        let Some(metrics) = self.scrollbar_metrics() else {
+            return;
+        };
+        let travel = (metrics.track_height - metrics.thumb_height).max(1.0);
+        let ratio = ((pointer_y - grab_offset - metrics.track_top) / travel).clamp(0.0, 1.0);
+        self.tile_scroll = ratio * self.tile_max_scroll();
+        self.ensure_icons();
+    }
+
+    fn finish_drag(&mut self, drag: &LauncherDrag, point: Point) {
+        if !self.pointer_in_tile_area(point) {
+            return;
+        }
+        match drag.source {
+            DragSource::List(app_index) => {
+                let Some(app) = self.catalog.get(app_index) else {
+                    return;
+                };
+                let id = app.entry.id.clone();
+                if let Some(folder_index) = self.active_folder() {
+                    self.add_app_to_record(folder_index, id);
+                } else if let Some(hit) = self.tile_drop_target(point) {
+                    match hit.existing {
+                        Some(existing) => self.add_app_to_record(existing, id),
+                        None => self.insert_tile_record(hit.insertion, id),
+                    }
+                } else {
+                    self.insert_tile_record(self.tile_records.len(), id);
+                }
+            }
+            DragSource::Tile(record_index) => {
+                if self.active_folder().is_some() || record_index >= self.tile_records.len() {
+                    return;
+                }
+                let Some(hit) = self.tile_drop_target(point) else {
+                    self.move_tile_record(record_index, self.tile_records.len());
+                    return;
+                };
+                match hit.existing {
+                    Some(existing) if existing != record_index => {
+                        self.merge_records(record_index, existing);
+                    }
+                    Some(_) => {}
+                    None => self.move_tile_record(record_index, hit.insertion),
+                }
+            }
+        }
+    }
+
+    fn add_app_to_record(&mut self, index: usize, id: String) {
+        if index >= self.tile_records.len() {
+            return;
+        }
+        if self.tile_records[index]
+            .apps
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(&id))
+        {
+            return;
+        }
+        let mut target = self.tile_records[index].clone();
+        target.apps.push(id.clone());
+        let mut new_folder = self.folder_open;
+        let mut records = Vec::with_capacity(self.tile_records.len());
+        for (i, record) in std::mem::take(&mut self.tile_records)
+            .into_iter()
+            .enumerate()
+        {
+            if i == index {
+                if new_folder == Some(index) {
+                    new_folder = Some(records.len());
+                }
+                records.push(target.clone());
+            } else {
+                let mut kept = record;
+                kept.apps.retain(|known| !known.eq_ignore_ascii_case(&id));
+                if !kept.apps.is_empty() {
+                    if new_folder == Some(i) {
+                        new_folder = Some(records.len());
+                    }
+                    records.push(kept);
+                }
+            }
+        }
+        self.tile_records = records;
+        self.folder_open = new_folder;
+        self.after_tile_change();
+    }
+
+    fn insert_tile_record(&mut self, index: usize, id: String) {
+        let mut adjusted = index;
+        let mut existing_single = None;
+        let mut i = 0;
+        while i < self.tile_records.len() {
+            if let Some(position) = self.tile_records[i]
+                .apps
+                .iter()
+                .position(|known| known.eq_ignore_ascii_case(&id))
+            {
+                if self.tile_records[i].apps.len() == 1 {
+                    existing_single = Some(i);
+                    break;
+                }
+                self.tile_records[i].apps.remove(position);
+                if i < adjusted {
+                    adjusted = adjusted.saturating_sub(1);
+                }
+            }
+            i += 1;
+        }
+        if let Some(old) = existing_single {
+            self.move_tile_record(old, adjusted);
+            return;
+        }
+        let at = adjusted.min(self.tile_records.len());
+        self.tile_records.insert(
+            at,
+            TileRecord {
+                apps: vec![id],
+                name: String::new(),
+            },
+        );
+        self.after_tile_change();
+    }
+
+    fn move_tile_record(&mut self, from: usize, to: usize) {
+        let len = self.tile_records.len();
+        if len < 2 || from >= len {
+            return;
+        }
+        let final_pos = if to > from { to - 1 } else { to }.min(len - 1);
+        if final_pos == from {
+            return;
+        }
+        let record = self.tile_records.remove(from);
+        self.tile_records.insert(final_pos, record);
+        self.after_tile_change();
+    }
+
+    fn merge_records(&mut self, source: usize, target: usize) {
+        let len = self.tile_records.len();
+        if source == target || source >= len || target >= len {
+            return;
+        }
+        let mut source_record = self.tile_records[source].clone();
+        let mut target_record = self.tile_records[target].clone();
+        for id in source_record.apps.drain(..) {
+            if !target_record
+                .apps
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(&id))
+            {
+                target_record.apps.push(id);
+            }
+        }
+        self.tile_records.remove(source);
+        let target_index = if source < target { target - 1 } else { target };
+        self.tile_records[target_index] = target_record;
+        self.folder_open = None;
+        self.after_tile_change();
+    }
+
+    fn after_tile_change(&mut self) {
+        if let Some(index) = self.folder_open
+            && !self
+                .tile_records
+                .get(index)
+                .is_some_and(TileRecord::is_folder)
+        {
+            self.folder_open = None;
+            self.tile_scroll = 0.0;
+        }
+        self.clamp_tile_scroll();
+        self.ensure_icons();
+        if let Err(err) = self.tiles.save(self.tile_records.clone()) {
+            eprintln!(
+                "[lumen-launcher] failed to save {}: {err}",
+                self.tiles.path().display()
+            );
         }
     }
 
@@ -845,11 +1586,86 @@ impl Launcher {
                     .into()
             }
         };
-        container(body)
+        let panel: Element<'_, Message> = container(body)
             .width(Length::Fill)
             .height(Length::Fill)
             .style(panel_style)
-            .into()
+            .into();
+        if self.power_menu {
+            let overlay = self.power_overlay();
+            stack(vec![panel, overlay])
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else {
+            panel
+        }
+    }
+
+    /// Built-in power flyout shown above the taskbar in the bottom-left
+    /// corner, over a dimmed scrim that closes it on an outside click.
+    fn power_overlay(&self) -> Element<'_, Message> {
+        let scrim = mouse_area(
+            container(space())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(power_scrim_style),
+        )
+        .on_press(Message::ClosePowerMenu);
+        let flyout = container(
+            column![
+                container(
+                    text("Питание")
+                        .size(11)
+                        .font(Font {
+                            weight: Weight::Semibold,
+                            ..UI_FONT
+                        })
+                        .color(muted()),
+                )
+                .width(Length::Fill)
+                .padding(Padding {
+                    top: 4.0,
+                    right: 12.0,
+                    bottom: 6.0,
+                    left: 14.0,
+                }),
+                power_button(RailIconKind::Sleep, "Спящий режим", PowerAction::Sleep),
+                power_button(
+                    RailIconKind::Power,
+                    "Завершение работы",
+                    PowerAction::Shutdown
+                ),
+                power_button(RailIconKind::Restart, "Перезагрузка", PowerAction::Reboot),
+                power_button(
+                    RailIconKind::SignOut,
+                    "Выход из системы",
+                    PowerAction::Logout
+                ),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+        )
+        .width(Length::Fixed(300.0))
+        .padding(Padding {
+            top: 8.0,
+            right: 8.0,
+            bottom: 8.0,
+            left: 8.0,
+        })
+        .style(power_flyout_style);
+        let positioned = container(flyout)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Start)
+            .align_y(Alignment::End)
+            .padding(Padding {
+                top: 0.0,
+                right: 0.0,
+                bottom: 8.0,
+                left: 8.0,
+            });
+        opaque(stack(vec![scrim.into(), opaque(positioned)]))
     }
 
     fn rail(&self) -> Element<'_, Message> {
@@ -893,7 +1709,7 @@ impl Launcher {
             ),
         ]
         .spacing(0);
-        let content = column![hamburger, space(), bottom]
+        let content = column![hamburger, space().height(Length::Fill), bottom]
             .width(Length::Fill)
             .height(Length::Fill);
         container(content)
@@ -1002,44 +1818,265 @@ impl Launcher {
     }
 
     fn tile_area(&self) -> Element<'_, Message> {
-        let columns = self.tile_columns();
-        let limit = self.tile_limit();
-        let indices: Vec<usize> = self.tile_apps.iter().copied().take(limit).collect();
-        let mut grid = column![].width(Length::Fill).spacing(TILE_GAP);
-        for chunk in indices.chunks(columns) {
-            let mut tile_row = row![].width(Length::Fill).spacing(TILE_GAP);
+        let area_left = self.tile_area_left();
+        let inner_width = (PANEL_WIDTH - area_left - TILE_GUTTER).max(0.0);
+        let grid_width = self.tile_grid_width();
+        let grid_offset = ((inner_width - grid_width) / 2.0).max(0.0).floor();
+        let columns = self.tile_columns().max(1);
+        let count = self.tile_layout_len();
+        let total_rows = if count == 0 {
+            0
+        } else {
+            count.div_ceil(columns)
+        };
+        let start_row = if total_rows == 0 {
+            0
+        } else {
+            ((self.tile_scroll / TILE_STEP).floor() as usize).min(total_rows - 1)
+        };
+        let leading = if total_rows == 0 {
+            0.0
+        } else {
+            (start_row as f32 * TILE_STEP - self.tile_scroll).max(0.0)
+        };
+        let visible_rows = (self.tile_viewport_height() / TILE_STEP).ceil() as usize + 1;
+        let end_row = (start_row + visible_rows + 1).min(total_rows);
+        let folder_mode = self.active_folder().is_some();
+        let folder_apps = if folder_mode {
+            self.folder_apps()
+        } else {
+            Vec::new()
+        };
+        let drag = self.drag.as_ref().filter(|drag| drag.active);
+
+        let mut grid = column![].width(Length::Fixed(grid_width)).spacing(TILE_GAP);
+        if leading > 0.5 && total_rows > 0 {
+            grid = grid.push(space().height(Length::Fixed(leading)));
+        }
+        for row_index in start_row..end_row {
+            let mut tile_row = row![].width(Length::Fixed(grid_width)).spacing(TILE_GAP);
             for column in 0..columns {
-                match chunk.get(column) {
-                    Some(&app_index) => tile_row = tile_row.push(self.tile(app_index)),
-                    None => {
-                        tile_row = tile_row.push(
-                            space()
-                                .width(Length::Fixed(TILE_SIZE))
-                                .height(Length::Fixed(TILE_SIZE)),
-                        );
-                    }
+                let index = row_index * columns + column;
+                if index >= count {
+                    tile_row = tile_row.push(
+                        space()
+                            .width(Length::Fixed(TILE_SIZE))
+                            .height(Length::Fixed(TILE_SIZE)),
+                    );
+                    continue;
                 }
+                let cell: Element<'_, Message> = if folder_mode {
+                    self.tile(folder_apps[index], false, false)
+                } else {
+                    let record = &self.tile_records[index];
+                    if record.is_folder() {
+                        let dragged =
+                            drag.is_some_and(|drag| drag.source == DragSource::Tile(index));
+                        let drop_target =
+                            drag.is_some_and(|drag| self.tile_is_drop_target(index, drag));
+                        self.folder_tile(index, dragged, drop_target)
+                    } else if let Some(app_index) =
+                        record.apps.first().and_then(|id| self.resolve_app(id))
+                    {
+                        let dragged =
+                            drag.is_some_and(|drag| drag.source == DragSource::Tile(index));
+                        let drop_target =
+                            drag.is_some_and(|drag| self.tile_is_drop_target(index, drag));
+                        self.tile(app_index, dragged, drop_target)
+                    } else {
+                        space()
+                            .width(Length::Fixed(TILE_SIZE))
+                            .height(Length::Fixed(TILE_SIZE))
+                            .into()
+                    }
+                };
+                tile_row = tile_row.push(cell);
             }
             grid = grid.push(tile_row);
         }
-        container(grid)
+
+        let mut left = column![].width(Length::Fill).height(Length::Fill);
+        if let Some(folder_index) = self.active_folder() {
+            left = left.push(self.folder_header(folder_index));
+        }
+        left = left.push(
+            container(grid)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(Padding {
+                    top: TILE_PADDING_TOP,
+                    right: 0.0,
+                    bottom: TILE_PADDING_BOTTOM,
+                    left: grid_offset,
+                })
+                .align_x(Alignment::Start)
+                .align_y(Alignment::Start)
+                .clip(true),
+        );
+        let scrollbar = canvas(TileScrollbar {
+            metrics: self.scrollbar_metrics(),
+            active: self.scrollbar_drag.is_some(),
+        })
+        .width(Length::Fixed(TILE_GUTTER))
+        .height(Length::Fill);
+        row![left, scrollbar]
             .width(Length::Fill)
             .height(Length::Fill)
-            .padding(Padding {
-                top: TILE_PADDING_TOP,
-                right: 0.0,
-                bottom: TILE_PADDING_BOTTOM,
-                left: 0.0,
-            })
-            .align_x(if self.list_visible {
-                Alignment::Start
-            } else {
-                Alignment::Center
-            })
             .into()
     }
 
-    fn tile(&self, app_index: usize) -> Element<'_, Message> {
+    fn tile_is_drop_target(&self, index: usize, drag: &LauncherDrag) -> bool {
+        if !self.pointer_in_tile_area(drag.current) {
+            return false;
+        }
+        match drag.source {
+            DragSource::List(_) | DragSource::Tile(_) => {
+                self.tile_drop_target(drag.current)
+                    .and_then(|hit| hit.existing)
+                    == Some(index)
+            }
+        }
+    }
+
+    fn folder_header(&self, record_index: usize) -> Element<'_, Message> {
+        let Some(record) = self.tile_records.get(record_index) else {
+            return space().into();
+        };
+        let title = folder_label(record);
+        let count = record.apps.len();
+        let back_icon = canvas(RailIcon::new(
+            RailIconKind::Back,
+            Color::from_rgb8(0xe6, 0xe6, 0xe6),
+        ))
+        .width(Length::Fixed(16.0))
+        .height(Length::Fixed(16.0));
+        let back = button(
+            container(back_icon)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+        )
+        .width(Length::Fixed(32.0))
+        .height(Length::Fixed(32.0))
+        .padding(Padding::ZERO)
+        .on_press(Message::CloseFolder)
+        .style(rail_button_style);
+        container(
+            row![
+                back,
+                text(title)
+                    .size(13)
+                    .font(Font {
+                        weight: Weight::Semibold,
+                        ..UI_FONT
+                    })
+                    .color(Color::WHITE),
+                space().width(Length::Fill),
+                text(format!("{count}"))
+                    .size(11)
+                    .font(UI_FONT)
+                    .color(muted()),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .height(Length::Fixed(FOLDER_HEADER))
+        .padding(Padding {
+            top: 8.0,
+            right: 14.0,
+            bottom: 0.0,
+            left: 4.0,
+        })
+        .align_y(Alignment::Center)
+        .into()
+    }
+
+    fn folder_cell(&self, app_id: Option<&str>) -> Element<'static, Message> {
+        let Some(app) = app_id.and_then(|id| {
+            self.catalog
+                .iter()
+                .find(|app| app.entry.id.eq_ignore_ascii_case(id))
+        }) else {
+            return container(space())
+                .width(Length::Fixed(28.0))
+                .height(Length::Fixed(28.0))
+                .into();
+        };
+        let icon = self.icons.get(&app.entry.id).and_then(Option::as_ref);
+        container(app_icon_element(icon, &app.entry.name, 22.0, 10.0, 3.0))
+            .width(Length::Fixed(28.0))
+            .height(Length::Fixed(28.0))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .into()
+    }
+
+    fn folder_tile(
+        &self,
+        record_index: usize,
+        dragged: bool,
+        drop_target: bool,
+    ) -> Element<'_, Message> {
+        let Some(record) = self.tile_records.get(record_index) else {
+            return space().into();
+        };
+        let apps: Vec<Option<&str>> = record
+            .apps
+            .iter()
+            .map(|id| Some(id.as_str()))
+            .chain(std::iter::repeat(None))
+            .take(4)
+            .collect();
+        let mini = column![
+            row![self.folder_cell(apps[0]), self.folder_cell(apps[1]),]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            row![self.folder_cell(apps[2]), self.folder_cell(apps[3]),]
+                .spacing(4)
+                .align_y(Alignment::Center),
+        ]
+        .spacing(4)
+        .align_x(Alignment::Center);
+        let label = folder_label(record);
+        let inner = column![
+            container(mini)
+                .width(Length::Fill)
+                .height(Length::Fixed(52.0))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+            container(
+                text(label)
+                    .size(11)
+                    .font(UI_FONT)
+                    .line_height(iced::Pixels(14.0))
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                    .color(Color::WHITE)
+            )
+            .width(Length::Fill)
+            .height(Length::Fixed(40.0))
+            .padding(Padding {
+                top: 0.0,
+                right: 6.0,
+                bottom: 4.0,
+                left: 10.0,
+            })
+            .align_y(Alignment::Start)
+            .clip(true),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill);
+        button(inner)
+            .width(Length::Fixed(TILE_SIZE))
+            .height(Length::Fixed(TILE_SIZE))
+            .padding(Padding::ZERO)
+            .on_press(Message::OpenFolder(record_index))
+            .style(move |theme: &Theme, status| tile_style(theme, status, dragged, drop_target))
+            .into()
+    }
+
+    fn tile(&self, app_index: usize, dragged: bool, drop_target: bool) -> Element<'_, Message> {
         let Some(app) = self.catalog.get(app_index) else {
             return space().into();
         };
@@ -1083,12 +2120,19 @@ impl Launcher {
             .height(Length::Fixed(TILE_SIZE))
             .padding(Padding::ZERO)
             .on_press(Message::Activate(Target::App(app_index)))
-            .style(tile_style)
+            .style(move |theme: &Theme, status| tile_style(theme, status, dragged, drop_target))
             .into()
     }
 
     fn result_row(&self, row_index: usize, result: ResultRow) -> Element<'_, Message> {
         let is_selected = self.selection_visible && row_index == self.selected;
+        let dragged = match result.target {
+            Target::App(index) => self
+                .drag
+                .as_ref()
+                .is_some_and(|drag| drag.active && drag.source == DragSource::List(index)),
+            Target::Dmenu(_) => false,
+        };
         let (title, icon, fallback) = match result.target {
             Target::App(index) => {
                 let Some(app) = self.catalog.get(index) else {
@@ -1137,8 +2181,59 @@ impl Launcher {
             .height(Length::Fixed(ROW_HEIGHT))
             .padding(Padding::ZERO)
             .on_press(Message::Activate(result.target))
-            .style(move |_theme: &Theme, status| row_style(is_selected, status))
+            .style(move |_theme: &Theme, status| row_style(is_selected, dragged, status))
             .into()
+    }
+}
+
+fn folder_label(record: &TileRecord) -> String {
+    let name = record.name.trim();
+    if name.is_empty() {
+        "Папка".to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+/// Canvas widget drawing the tile-area scrollbar track and thumb.
+struct TileScrollbar {
+    metrics: Option<ScrollbarMetrics>,
+    active: bool,
+}
+
+impl<Message> canvas::Program<Message> for TileScrollbar {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), Color::TRANSPARENT);
+        if let Some(metrics) = self.metrics {
+            let x = ((bounds.width - SCROLLBAR_WIDTH) / 2.0).max(0.0);
+            let track = Color::from_rgba(1.0, 1.0, 1.0, 0.07);
+            let thumb = if self.active {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.78)
+            } else {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.42)
+            };
+            frame.fill_rectangle(
+                Point::new(x, metrics.track_top),
+                iced::Size::new(SCROLLBAR_WIDTH, metrics.track_height),
+                track,
+            );
+            frame.fill_rectangle(
+                Point::new(x, metrics.thumb_top),
+                iced::Size::new(SCROLLBAR_WIDTH, metrics.thumb_height),
+                thumb,
+            );
+        }
+        vec![frame.into_geometry()]
     }
 }
 
@@ -1176,6 +2271,38 @@ fn rail_button(
     .on_press(message)
     .style(rail_button_style)
     .into()
+}
+
+/// Renders one action row inside the built-in power flyout.
+fn power_button(
+    kind: RailIconKind,
+    label: &'static str,
+    action: PowerAction,
+) -> Element<'static, Message> {
+    let icon = canvas(RailIcon::new(kind, Color::from_rgb8(0xe6, 0xe6, 0xe6)))
+        .width(Length::Fixed(18.0))
+        .height(Length::Fixed(18.0));
+    let content = container(
+        row![icon, text(label).size(13).font(UI_FONT).color(Color::WHITE)]
+            .spacing(14)
+            .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .padding(Padding {
+        top: 0.0,
+        right: 12.0,
+        bottom: 0.0,
+        left: 12.0,
+    })
+    .align_y(Alignment::Center);
+    button(content)
+        .width(Length::Fill)
+        .height(Length::Fixed(42.0))
+        .padding(Padding::ZERO)
+        .on_press(Message::Power(action))
+        .style(power_button_style)
+        .into()
 }
 
 /// Subscription key carrying a dismiss receiver without hashing it.
@@ -1258,6 +2385,16 @@ fn window_event(
         iced::Event::Window(iced::window::Event::Focused) => Some(Message::FocusInput),
         iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::WindowUnfocused),
         iced::Event::Window(iced::window::Event::Closed) => Some(Message::WindowClosed),
+        iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
+            Some(Message::CursorMoved(position))
+        }
+        iced::Event::Mouse(mouse::Event::CursorLeft) => Some(Message::CursorLeft),
+        iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+            Some(Message::PointerPressed)
+        }
+        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+            Some(Message::PointerReleased)
+        }
         iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
             let y = match delta {
                 ScrollDelta::Lines { y, .. } => y * ROW_HEIGHT * 3.0,
@@ -1353,6 +2490,22 @@ fn terminal_available(command: &str) -> bool {
     env::split_paths(&path).any(|dir| dir.join(program).is_file())
 }
 
+/// Runs `loginctl <verb>` and falls back to `systemctl <verb>` when logind's
+/// CLI is not installed.
+fn spawn_system_command(verb: &str) -> Result<(), String> {
+    let mut last_error = None;
+    for program in ["loginctl", "systemctl"] {
+        match Command::new(program).arg(verb).spawn() {
+            Ok(_) => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                last_error = Some(format!("{program}: {err}"));
+            }
+            Err(err) => return Err(format!("{program} {verb}: {err}")),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| format!("no loginctl or systemctl for {verb}")))
+}
+
 fn accent() -> Color {
     Color::from_rgb8(0x00, 0x78, 0xd4)
 }
@@ -1436,14 +2589,110 @@ fn search_style(_theme: &Theme, status: text_input::Status) -> text_input::Style
     }
 }
 
-fn row_style(selected: bool, status: button::Status) -> button::Style {
-    let background = match status {
-        button::Status::Hovered if selected => {
-            Some(Background::Color(Color::from_rgb8(0x00, 0x66, 0xb8)))
+fn row_style(selected: bool, dragged: bool, status: button::Status) -> button::Style {
+    let background = if dragged {
+        match status {
+            button::Status::Hovered => Some(Background::Color(Color::from_rgb8(0x00, 0x66, 0xb8))),
+            button::Status::Pressed => Some(Background::Color(Color::from_rgb8(0x00, 0x5a, 0xa8))),
+            button::Status::Active | button::Status::Disabled => {
+                Some(Background::Color(Color::from_rgb8(0x1f, 0x4f, 0x7a)))
+            }
         }
-        button::Status::Hovered => Some(Background::Color(Color::from_rgb8(0x33, 0x33, 0x33))),
-        button::Status::Pressed => Some(Background::Color(Color::from_rgb8(0x00, 0x5a, 0xa8))),
-        button::Status::Active if selected => Some(Background::Color(accent())),
+    } else {
+        match status {
+            button::Status::Hovered if selected => {
+                Some(Background::Color(Color::from_rgb8(0x00, 0x66, 0xb8)))
+            }
+            button::Status::Hovered => Some(Background::Color(Color::from_rgb8(0x33, 0x33, 0x33))),
+            button::Status::Pressed => Some(Background::Color(Color::from_rgb8(0x00, 0x5a, 0xa8))),
+            button::Status::Active if selected => Some(Background::Color(accent())),
+            button::Status::Active | button::Status::Disabled => None,
+        }
+    };
+    button::Style {
+        background,
+        text_color: Color::WHITE,
+        border: Border {
+            color: if dragged {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.35)
+            } else {
+                Color::TRANSPARENT
+            },
+            width: if dragged { 1.0 } else { 0.0 },
+            radius: 0.0.into(),
+        },
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+fn tile_style(
+    _theme: &Theme,
+    status: button::Status,
+    dragged: bool,
+    drop_target: bool,
+) -> button::Style {
+    let background = if dragged {
+        Some(Background::Color(Color::from_rgb8(0x1f, 0x45, 0x66)))
+    } else if drop_target {
+        Some(Background::Color(Color::from_rgb8(0x2c, 0x4a, 0x63)))
+    } else {
+        match status {
+            button::Status::Hovered => Some(Background::Color(Color::from_rgb8(0x3c, 0x3c, 0x3c))),
+            button::Status::Pressed => Some(Background::Color(Color::from_rgb8(0x48, 0x48, 0x48))),
+            button::Status::Active | button::Status::Disabled => {
+                Some(Background::Color(Color::from_rgb8(0x2f, 0x2f, 0x2f)))
+            }
+        }
+    };
+    button::Style {
+        background,
+        text_color: Color::WHITE,
+        border: Border {
+            color: if drop_target {
+                Color::from_rgb8(0x5c, 0xa8, 0xff)
+            } else if dragged {
+                Color::from_rgb8(0x49, 0x8f, 0xd1)
+            } else {
+                Color::from_rgb8(0x38, 0x38, 0x38)
+            },
+            width: if drop_target { 2.0 } else { 1.0 },
+            radius: 0.0.into(),
+        },
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+fn power_scrim_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.34))),
+        ..container::Style::default()
+    }
+}
+
+fn power_flyout_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color::from_rgb8(0x2b, 0x2b, 0x2b))),
+        text_color: Some(Color::WHITE),
+        border: Border {
+            color: Color::from_rgb8(0x47, 0x47, 0x47),
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, 0.5),
+            offset: iced::Vector::new(0.0, 4.0),
+            blur_radius: 18.0,
+        },
+        ..container::Style::default()
+    }
+}
+
+fn power_button_style(_theme: &Theme, status: button::Status) -> button::Style {
+    let background = match status {
+        button::Status::Hovered => Some(Background::Color(Color::from_rgb8(0x3a, 0x3a, 0x3a))),
+        button::Status::Pressed => Some(Background::Color(Color::from_rgb8(0x47, 0x47, 0x47))),
         button::Status::Active | button::Status::Disabled => None,
     };
     button::Style {
@@ -1452,28 +2701,7 @@ fn row_style(selected: bool, status: button::Status) -> button::Style {
         border: Border {
             color: Color::TRANSPARENT,
             width: 0.0,
-            radius: 0.0.into(),
-        },
-        shadow: Shadow::default(),
-        snap: true,
-    }
-}
-
-fn tile_style(_theme: &Theme, status: button::Status) -> button::Style {
-    let background = match status {
-        button::Status::Hovered => Some(Background::Color(Color::from_rgb8(0x3c, 0x3c, 0x3c))),
-        button::Status::Pressed => Some(Background::Color(Color::from_rgb8(0x48, 0x48, 0x48))),
-        button::Status::Active | button::Status::Disabled => {
-            Some(Background::Color(Color::from_rgb8(0x2f, 0x2f, 0x2f)))
-        }
-    };
-    button::Style {
-        background,
-        text_color: Color::WHITE,
-        border: Border {
-            color: Color::from_rgb8(0x38, 0x38, 0x38),
-            width: 1.0,
-            radius: 0.0.into(),
+            radius: 3.0.into(),
         },
         shadow: Shadow::default(),
         snap: true,
@@ -1583,6 +2811,15 @@ mod tests {
         LaunchHistory::load(path)
     }
 
+    fn temp_tiles(label: &str) -> TileStore {
+        let path = env::temp_dir().join(format!(
+            "lumen-launcher-tiles-{label}-{}/launcher-tiles.toml",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(path.parent().expect("temp dir"));
+        TileStore::load(path)
+    }
+
     fn state_with(
         catalog: Vec<LauncherApp>,
         pinned: &[PinnedApp],
@@ -1604,8 +2841,17 @@ mod tests {
             selection_visible: !query.trim().is_empty(),
             rows: Vec::new(),
             tile_apps: Vec::new(),
+            tiles: temp_tiles(label),
+            tile_records: Vec::new(),
             list_visible: true,
             list_scroll: 0.0,
+            tile_scroll: 0.0,
+            folder_open: None,
+            power_menu: false,
+            cursor: None,
+            drag: None,
+            scrollbar_drag: None,
+            suppress_click: false,
             error: None,
             icons: HashMap::new(),
             backdrop_stdin: None,
@@ -1727,8 +2973,17 @@ mod tests {
             selection_visible: true,
             rows: Vec::new(),
             tile_apps: Vec::new(),
+            tiles: temp_tiles("dmenu"),
+            tile_records: Vec::new(),
             list_visible: true,
             list_scroll: 0.0,
+            tile_scroll: 0.0,
+            folder_open: None,
+            power_menu: false,
+            cursor: None,
+            drag: None,
+            scrollbar_drag: None,
+            suppress_click: false,
             error: None,
             icons: HashMap::new(),
             backdrop_stdin: None,
@@ -1832,5 +3087,196 @@ mod tests {
         let catalog = vec![app("firefox", "Firefox")];
         let state = state_with(catalog, &[], "", "settings-none");
         assert_eq!(state.settings_app(), None);
+    }
+    fn catalog_n(n: usize) -> Vec<LauncherApp> {
+        (0..n)
+            .map(|index| app(&format!("app-{index:02}"), &format!("App {index:02}")))
+            .collect()
+    }
+
+    fn tile_center(state: &Launcher, index: usize) -> Point {
+        let columns = state.tile_columns();
+        let row = index / columns;
+        let column = index % columns;
+        Point::new(
+            state.tile_grid_x() + column as f32 * TILE_STEP + TILE_SIZE / 2.0,
+            state.tile_grid_top() + row as f32 * TILE_STEP + TILE_SIZE / 2.0 - state.tile_scroll,
+        )
+    }
+
+    fn drag_row_to(state: &mut Launcher, row_index: usize, target: Point) {
+        let (entries, _) = state.list_layout();
+        let entry = entries
+            .into_iter()
+            .find(|entry| matches!(entry, ListEntry::Row { index, .. } if *index == row_index))
+            .expect("row entry");
+        let start = Point::new(
+            RAIL_WIDTH + 80.0,
+            SEARCH_AREA_HEIGHT + entry.top() + entry.height() / 2.0 + 5.0,
+        );
+        let _ = state.update(Message::CursorMoved(start));
+        let _ = state.update(Message::PointerPressed);
+        let _ = state.update(Message::CursorMoved(target));
+        let _ = state.update(Message::PointerReleased);
+    }
+
+    #[test]
+    fn tile_grid_leaves_a_trailing_gutter_equal_to_the_column_gap() {
+        let mut state = state_with(catalog_n(4), &[], "", "gutter");
+        assert_eq!(LIST_WIDTH, 288.0);
+        assert_eq!(state.tile_area_left(), RAIL_WIDTH + LIST_WIDTH);
+        assert_eq!(state.tile_area_width(), 312.0);
+        let grid_right = state.tile_grid_x() + state.tile_grid_width();
+        assert_eq!(state.tile_grid_width(), 3.0 * TILE_SIZE + 2.0 * TILE_GAP);
+        assert_eq!(PANEL_WIDTH - grid_right, TILE_GAP);
+        assert_eq!(PANEL_WIDTH - grid_right - TILE_GUTTER, 0.0);
+        state.list_visible = false;
+        assert_eq!(state.tile_columns(), 5);
+        assert_eq!(state.tile_area_left(), RAIL_WIDTH);
+        assert_eq!(state.tile_grid_width(), 5.0 * TILE_SIZE + 4.0 * TILE_GAP);
+        let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
+        let _ = std::fs::remove_dir_all(state.tiles.path().parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn wheel_over_tiles_scrolls_tiles_independently_of_the_list() {
+        let mut state = state_with(catalog_n(30), &[], "", "tile-scroll");
+        let list_max = state.max_scroll();
+        let tile_max = state.tile_max_scroll();
+        assert!(list_max > 0.0);
+        assert!(tile_max > 0.0);
+
+        let _ = state.update(Message::CursorMoved(Point::new(
+            RAIL_WIDTH + LIST_WIDTH + 120.0,
+            300.0,
+        )));
+        let _ = state.update(Message::ScrollBy(-120.0));
+        assert!(state.tile_scroll > 0.0);
+        assert_eq!(state.list_scroll, 0.0);
+        let first_tile_scroll = state.tile_scroll;
+
+        let _ = state.update(Message::CursorMoved(Point::new(RAIL_WIDTH + 80.0, 300.0)));
+        let _ = state.update(Message::ScrollBy(-120.0));
+        assert!(state.list_scroll > 0.0);
+        assert_eq!(state.tile_scroll, first_tile_scroll);
+
+        let _ = state.update(Message::CursorMoved(Point::new(
+            RAIL_WIDTH + LIST_WIDTH + 120.0,
+            300.0,
+        )));
+        let _ = state.update(Message::ScrollBy(-100_000.0));
+        assert_eq!(state.tile_scroll, tile_max);
+        let _ = state.update(Message::ScrollBy(100_000.0));
+        assert_eq!(state.tile_scroll, 0.0);
+
+        let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
+        let _ = std::fs::remove_dir_all(state.tiles.path().parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn dragging_list_row_onto_a_tile_creates_and_persists_a_folder() {
+        let catalog = catalog_n(4);
+        let mut state = state_with(catalog, &[], "", "drag-list-folder");
+        state.rebuild_tiles();
+        let target = tile_center(&state, 0);
+        // Row 3 is "App 03"; drag it onto the first tile ("App 00").
+        drag_row_to(&mut state, 3, target);
+        assert!(state.suppress_click);
+        assert_eq!(state.tile_records.len(), 3);
+        assert!(state.tile_records[0].is_folder());
+        assert_eq!(state.tile_records[0].apps, ["app-00", "app-03"]);
+
+        let saved = TileStore::load(state.tiles.path().to_path_buf());
+        let records = saved.records().expect("saved tile layout");
+        assert_eq!(records[0].apps, ["app-00", "app-03"]);
+
+        // Release of the drag must not activate or open the tile underneath.
+        state.folder_open = None;
+        let _ = state.update(Message::OpenFolder(0));
+        assert_eq!(state.folder_open, None);
+        let _ = state.update(Message::OpenFolder(0));
+        assert_eq!(state.folder_open, Some(0));
+        let _ = state.update(Message::Dismiss);
+        assert_eq!(state.folder_open, None);
+
+        let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
+        let _ = std::fs::remove_dir_all(state.tiles.path().parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn dragging_a_tile_onto_another_creates_a_folder_and_to_a_gap_reorders() {
+        let mut state = state_with(catalog_n(3), &[], "", "drag-tile");
+        state.rebuild_tiles();
+        let from = tile_center(&state, 0);
+        let onto = tile_center(&state, 1);
+        let drag = LauncherDrag {
+            source: DragSource::Tile(0),
+            start: from,
+            current: onto,
+            active: true,
+        };
+        state.finish_drag(&drag, onto);
+        assert_eq!(state.tile_records.len(), 2);
+        assert!(state.tile_records[0].is_folder());
+        assert_eq!(state.tile_records[0].apps, ["app-01", "app-00"]);
+        assert_eq!(state.tile_records[1].apps, ["app-02"]);
+
+        let mut state = state_with(catalog_n(3), &[], "", "drag-reorder");
+        state.rebuild_tiles();
+        let gap = Point::new(
+            state.tile_grid_x() + TILE_STEP + TILE_SIZE + TILE_GAP / 2.0,
+            state.tile_grid_top() + TILE_SIZE / 2.0,
+        );
+        let from = tile_center(&state, 0);
+        let drag = LauncherDrag {
+            source: DragSource::Tile(0),
+            start: from,
+            current: gap,
+            active: true,
+        };
+        state.finish_drag(&drag, gap);
+        let ids: Vec<&str> = state
+            .tile_records
+            .iter()
+            .map(|record| record.apps[0].as_str())
+            .collect();
+        assert_eq!(ids, ["app-01", "app-00", "app-02"]);
+
+        let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
+        let _ = std::fs::remove_dir_all(state.tiles.path().parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn scrollbar_track_jumps_and_drag_moves_tile_scroll() {
+        let mut state = state_with(catalog_n(30), &[], "", "scrollbar");
+        let metrics = state.scrollbar_metrics().expect("tiles overflow viewport");
+        let x = PANEL_WIDTH - TILE_GUTTER / 2.0;
+        let bottom = metrics.track_top + metrics.track_height - 2.0;
+        let _ = state.update(Message::CursorMoved(Point::new(x, bottom)));
+        let _ = state.update(Message::PointerPressed);
+        assert!(state.scrollbar_drag.is_some());
+        assert!(state.tile_scroll > state.tile_max_scroll() * 0.9);
+        let _ = state.update(Message::CursorMoved(Point::new(x, metrics.track_top + 1.0)));
+        let _ = state.update(Message::PointerReleased);
+        assert!(state.scrollbar_drag.is_none());
+        assert!(state.tile_scroll <= 2.0);
+
+        let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
+        let _ = std::fs::remove_dir_all(state.tiles.path().parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn power_menu_toggles_and_escape_closes_it_first() {
+        let mut state = state_with(catalog_n(2), &[], "", "power-menu");
+        let _ = state.update(Message::Rail(RailAction::Power));
+        assert!(state.power_menu);
+        let _ = state.update(Message::Dismiss);
+        assert!(!state.power_menu);
+        let _ = state.update(Message::TogglePowerMenu);
+        assert!(state.power_menu);
+        let _ = state.update(Message::ClosePowerMenu);
+        assert!(!state.power_menu);
+        let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
+        let _ = std::fs::remove_dir_all(state.tiles.path().parent().expect("temp dir"));
     }
 }

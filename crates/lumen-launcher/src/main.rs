@@ -15,6 +15,7 @@ mod history;
 mod icons;
 mod instance;
 mod search;
+mod tiles;
 
 use std::env;
 use std::io::{self, BufRead};

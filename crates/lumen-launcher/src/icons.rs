@@ -20,6 +20,14 @@ pub enum RailIconKind {
     Settings,
     /// Power button.
     Power,
+    /// Left-pointing back arrow.
+    Back,
+    /// Crescent moon (sleep).
+    Sleep,
+    /// Circular arrow (restart).
+    Restart,
+    /// Door with an exit arrow (sign out).
+    SignOut,
 }
 
 /// A canvas program that draws a navigation rail icon in one colour.
@@ -152,6 +160,73 @@ impl<Message> canvas::Program<Message> for RailIcon {
                     }
                 });
                 frame.stroke(&arc, stroke);
+            }
+            RailIconKind::Back => {
+                frame.stroke(
+                    &Path::new(|builder| {
+                        builder.move_to(p(14.5, 5.5));
+                        builder.line_to(p(8.0, 12.0));
+                        builder.line_to(p(14.5, 18.5));
+                    }),
+                    stroke,
+                );
+                frame.stroke(&Path::line(p(8.0, 12.0), p(20.0, 12.0)), stroke);
+            }
+            RailIconKind::Sleep => {
+                let crescent = Path::new(|builder| {
+                    builder.move_to(p(15.2, 4.0));
+                    builder.quadratic_curve_to(p(6.0, 6.0), p(6.0, 12.0));
+                    builder.quadratic_curve_to(p(6.0, 18.0), p(15.2, 20.0));
+                    builder.quadratic_curve_to(p(9.2, 16.2), p(9.2, 12.0));
+                    builder.quadratic_curve_to(p(9.2, 7.8), p(15.2, 4.0));
+                    builder.close();
+                });
+                frame.fill(&crescent, self.color);
+            }
+            RailIconKind::Restart => {
+                let arc = Path::new(|builder| {
+                    let start = -60.0_f32.to_radians();
+                    let end = 245.0_f32.to_radians();
+                    let steps = 28;
+                    for step in 0..=steps {
+                        let angle = start + (end - start) * step as f32 / steps as f32;
+                        let point = p(12.0 + angle.cos() * 6.5, 12.0 + angle.sin() * 6.5);
+                        if step == 0 {
+                            builder.move_to(point);
+                        } else {
+                            builder.line_to(point);
+                        }
+                    }
+                });
+                frame.stroke(&arc, stroke);
+                frame.stroke(
+                    &Path::new(|builder| {
+                        builder.move_to(p(13.6, 2.9));
+                        builder.line_to(p(18.1, 6.5));
+                        builder.line_to(p(13.6, 10.1));
+                    }),
+                    stroke,
+                );
+            }
+            RailIconKind::SignOut => {
+                frame.stroke(
+                    &Path::new(|builder| {
+                        builder.move_to(p(10.0, 4.0));
+                        builder.line_to(p(4.5, 4.0));
+                        builder.line_to(p(4.5, 20.0));
+                        builder.line_to(p(10.0, 20.0));
+                    }),
+                    stroke,
+                );
+                frame.stroke(&Path::line(p(9.0, 12.0), p(20.0, 12.0)), stroke);
+                frame.stroke(
+                    &Path::new(|builder| {
+                        builder.move_to(p(16.0, 8.0));
+                        builder.line_to(p(20.0, 12.0));
+                        builder.line_to(p(16.0, 16.0));
+                    }),
+                    stroke,
+                );
             }
         }
 
