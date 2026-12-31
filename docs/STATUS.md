@@ -875,10 +875,17 @@ release `lumen-panel` ≈ 6.8 МиБ; тесты — 88.
   теста: apps 16, common 3, config 8, desktop 15, launcher 42, panel 34,
   session 8, wallpaper 7). UI-тесты — во вложенном headless labwc с
   изолированными XDG и `vkbd`/`vptr`; живая сессия labwc не переключалась.
+- **Доставка и уборка.** Release-сборка `cargo build --release --workspace -j 1`
+  прошла (код 0), обновлённый `~/.local/bin/lumen-launcher` установлен (6.2 МиБ);
+  тестовые процессы вложенного headless labwc (лаунчер, панель, `mousepad`,
+  `file-roller`, вложенный labwc) остановлены, живая сессия labwc PID 1601 не
+  затрагивалась.
 - **Коммиты:** `059dc03` (`feat(panel): reorder taskbar items by dragging`),
   `e08d5c5` (`feat(launcher): add tile folders, drag and power flyout`),
   `17dd732` (`fix(labwc): find launcher with a minimal PATH`), `418d210`
-  (`feat(launcher): rename tile folders and repair power flyout`).
+  (`feat(launcher): rename tile folders and repair power flyout`), `5c25b68`
+  (`docs: describe tile folders, power flyout and taskbar reordering`); CI run
+  `52966635454` — success.
 
 ## Как продолжать работу
 
