@@ -9,3 +9,15 @@ repository.workspace = true
 description = "Application launcher for the Lumen desktop shell"
 
 [dependencies]
+lumen-common.workspace = true
+lumen-config.workspace = true
+lumen-apps.workspace = true
+iced = { version = "0.14", default-features = false, features = ["tiny-skia", "crisp", "canvas", "smol", "wayland", "svg", "image-without-codecs"] }
+iced_layershell = { version = "0.19.1", default-features = false }
+smol = "2"
+layershellev = "0.19.1"
+wayland-client = "0.31"
+libc = "0.2"
+serde = { version = "1.0", features = ["derive"] }
+toml = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }

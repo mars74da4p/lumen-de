@@ -9,8 +9,25 @@ use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::desktop::{self, DesktopEntry};
+
+/// Environment-derived icon lookup configuration, computed once per process.
+struct IconContext {
+    roots: Vec<PathBuf>,
+    themes: Vec<String>,
+}
+
+static ICON_CONTEXT: OnceLock<IconContext> = OnceLock::new();
+
+fn icon_context() -> &'static IconContext {
+    ICON_CONTEXT.get_or_init(|| {
+        let roots = icon_roots();
+        let themes = theme_chain(&roots);
+        IconContext { roots, themes }
+    })
+}
 
 /// Resolved icon file for an application.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,11 +72,10 @@ fn resolve_for(app_id: &str, entry: Option<&DesktopEntry>) -> Option<AppIcon> {
     }
 
     let names = candidate_names(app_id, desktop_icon);
-    let roots = icon_roots();
-    let themes = theme_chain(&roots);
-    for theme in &themes {
+    let context = icon_context();
+    for theme in &context.themes {
         for name in &names {
-            if let Some(icon) = find_in_theme(&roots, theme, name) {
+            if let Some(icon) = find_in_theme(&context.roots, theme, name) {
                 return Some(icon);
             }
         }

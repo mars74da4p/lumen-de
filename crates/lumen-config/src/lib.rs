@@ -24,6 +24,8 @@ pub struct Config {
     pub panel: PanelConfig,
     /// Wallpaper settings (`[wallpaper]`).
     pub wallpaper: WallpaperConfig,
+    /// Application launcher settings (`[launcher]`).
+    pub launcher: LauncherConfig,
 }
 
 /// Panel geometry and appearance (`[panel]`).
@@ -81,6 +83,29 @@ impl Default for WallpaperConfig {
             image: String::new(),
             color: Rgb::new(0x1e, 0x1e, 0x2e),
             mode: WallpaperMode::Fill,
+        }
+    }
+}
+
+/// Application launcher settings (`[launcher]`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct LauncherConfig {
+    /// Preferred terminal for `.desktop` entries with `Terminal=true`
+    /// (falls back to `$TERMINAL`, then `qterminal`).
+    pub terminal: String,
+    /// Maximum number of results shown in the launcher.
+    pub max_results: usize,
+    /// Enable fuzzy subsequence matching (otherwise substring only).
+    pub fuzzy: bool,
+}
+
+impl Default for LauncherConfig {
+    fn default() -> Self {
+        Self {
+            terminal: "foot".into(),
+            max_results: 12,
+            fuzzy: true,
         }
     }
 }
@@ -317,6 +342,9 @@ mod tests {
         assert_eq!(config.wallpaper.image, "");
         assert_eq!(config.wallpaper.color, Rgb::new(0x1e, 0x1e, 0x2e));
         assert_eq!(config.wallpaper.mode, WallpaperMode::Fill);
+        assert_eq!(config.launcher.terminal, "foot");
+        assert_eq!(config.launcher.max_results, 12);
+        assert!(config.launcher.fuzzy);
     }
 
     #[test]
@@ -337,6 +365,22 @@ mod tests {
         let err = from_toml("[wallpaper]\nmode = \"zoom\"\n").unwrap_err();
         assert!(matches!(err, ConfigError::Parse(_)));
         assert!(from_toml("[wallpaper]\nmode = \"zoom\"\n").is_err());
+    }
+
+    #[test]
+    fn parses_launcher_section() {
+        let config = from_toml(
+            r#"
+            [launcher]
+            terminal = "qterminal"
+            max_results = 8
+            fuzzy = false
+            "#,
+        )
+        .expect("launcher config should parse");
+        assert_eq!(config.launcher.terminal, "qterminal");
+        assert_eq!(config.launcher.max_results, 8);
+        assert!(!config.launcher.fuzzy);
     }
 
     #[test]
@@ -363,6 +407,7 @@ mod tests {
         assert_eq!(config.panel.foreground, Rgb::new(0xff, 0xff, 0xff));
         assert_eq!(config.panel.clock.format, "%H:%M:%S");
         assert_eq!(config.panel.clock.date_format, "%d.%m.%Y");
+        assert_eq!(config.launcher, LauncherConfig::default());
     }
 
     #[test]
@@ -373,6 +418,9 @@ mod tests {
         assert_eq!(config.panel.position, PanelPosition::Bottom);
         assert_eq!(config.panel.clock.format, "%H:%M");
         assert_eq!(config.panel.clock.date_format, "%d.%m.%Y");
+        assert_eq!(config.launcher.terminal, "foot");
+        assert_eq!(config.launcher.max_results, 12);
+        assert!(config.launcher.fuzzy);
     }
 
     #[test]

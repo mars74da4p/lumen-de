@@ -1772,6 +1772,20 @@ dependencies = [
 [[package]]
 name = "lumen-launcher"
 version = "0.1.0"
+dependencies = [
+ "iced",
+ "iced_layershell",
+ "image",
+ "layershellev",
+ "libc",
+ "lumen-apps",
+ "lumen-common",
+ "lumen-config",
+ "serde",
+ "smol",
+ "toml",
+ "wayland-client",
+]
 
 [[package]]
 name = "lumen-notifyd"

@@ -358,12 +358,24 @@ pub fn exec_args(exec: &str, entry: &DesktopEntry) -> Vec<String> {
 /// Spawns a desktop entry. When `Terminal=true`, the command is wrapped in
 /// `$TERMINAL -e` (falling back to `qterminal` when `$TERMINAL` is unset).
 pub fn launch(entry: &DesktopEntry) -> Result<(), String> {
+    launch_with_terminal(entry, None)
+}
+
+/// Spawns a desktop entry, using an explicit terminal command for entries
+/// with `Terminal=true`. When `terminal` is `None` or blank, the
+/// `$TERMINAL` fallback of [`launch`] applies.
+pub fn launch_with_terminal(entry: &DesktopEntry, terminal: Option<&str>) -> Result<(), String> {
     let args = exec_args(&entry.exec, entry);
     let Some((program, program_args)) = args.split_first() else {
         return Err(format!("empty Exec= in {}.desktop", entry.id));
     };
     let mut command = if entry.terminal {
-        let terminal = env::var("TERMINAL").unwrap_or_else(|_| "qterminal".to_string());
+        let terminal = terminal
+            .map(str::trim)
+            .filter(|terminal| !terminal.is_empty())
+            .map(str::to_string)
+            .or_else(|| env::var("TERMINAL").ok())
+            .unwrap_or_else(|| "qterminal".to_string());
         let mut terminal_tokens = split_exec(&terminal);
         let Some(terminal_program) = terminal_tokens.first().cloned() else {
             return Err("empty $TERMINAL".to_string());
