@@ -41,6 +41,10 @@ use crate::tiles::{TileRecord, TileStore};
 
 /// Widget id of the search field, used to focus it automatically.
 const INPUT_ID: &str = "lumen-launcher-search";
+/// Widget id of the folder rename field.
+const FOLDER_RENAME_ID: &str = "lumen-launcher-folder-rename";
+/// Maximum folder name length in characters.
+const FOLDER_NAME_MAX_CHARS: usize = 48;
 /// Delay before applying typed text to the result list.
 const QUERY_DEBOUNCE: Duration = Duration::from_millis(55);
 /// Width of the Start panel in logical pixels (Windows 10 default).
@@ -224,6 +228,13 @@ impl ListEntry {
     }
 }
 
+/// Inline rename state for the open folder header.
+#[derive(Debug, Clone)]
+struct FolderRename {
+    record: usize,
+    value: String,
+}
+
 /// Messages handled by the launcher.
 #[to_layer_message]
 #[derive(Debug, Clone)]
@@ -268,6 +279,12 @@ pub enum Message {
     OpenFolder(usize),
     /// Return from the open folder to the main tile grid.
     CloseFolder,
+    /// Start editing the open folder name.
+    StartFolderRename,
+    /// The folder rename field changed.
+    FolderRenameChanged(String),
+    /// Commit the folder rename (Enter or click outside the field).
+    SubmitFolderRename,
     /// Toggle the built-in power flyout.
     TogglePowerMenu,
     /// Close the power flyout without running an action.
@@ -300,6 +317,8 @@ pub struct Launcher {
     tile_scroll: f32,
     /// Folder currently opened in the tile area, as an index into `tile_records`.
     folder_open: Option<usize>,
+    /// Active inline rename of the open folder.
+    folder_rename: Option<FolderRename>,
     /// Whether the built-in power flyout is open.
     power_menu: bool,
     /// Last pointer position inside the launcher surface.
@@ -383,6 +402,7 @@ impl Launcher {
             list_scroll: 0.0,
             tile_scroll: 0.0,
             folder_open: None,
+            folder_rename: None,
             power_menu: false,
             cursor: None,
             drag: None,
@@ -444,6 +464,9 @@ impl Launcher {
                 if self.power_menu {
                     self.power_menu = false;
                     Task::none()
+                } else if self.folder_rename.is_some() {
+                    self.folder_rename = None;
+                    iced::widget::operation::focus(INPUT_ID)
                 } else if self.folder_open.is_some() {
                     self.close_folder();
                     Task::none()
@@ -455,6 +478,7 @@ impl Launcher {
                 if self.power_menu {
                     return Task::none();
                 }
+                self.folder_rename = None;
                 if !query.trim().is_empty() && self.folder_open.is_some() {
                     self.close_folder();
                 }
@@ -491,7 +515,7 @@ impl Launcher {
                 Task::none()
             }
             Message::ActivateSelected => {
-                if self.power_menu {
+                if self.power_menu || self.folder_rename.is_some() || self.folder_open.is_some() {
                     Task::none()
                 } else {
                     self.activate_selected()
@@ -514,22 +538,63 @@ impl Launcher {
                     .is_some_and(TileRecord::is_folder)
                 {
                     self.folder_open = Some(index);
+                    self.folder_rename = None;
                     self.tile_scroll = 0.0;
                     self.ensure_icons();
                 }
                 Task::none()
             }
             Message::CloseFolder => {
+                if self.consume_suppressed_click() {
+                    return Task::none();
+                }
                 self.close_folder();
                 Task::none()
             }
+            Message::StartFolderRename => {
+                if self.consume_suppressed_click() || self.power_menu {
+                    return Task::none();
+                }
+                let Some(index) = self.active_folder() else {
+                    return Task::none();
+                };
+                let Some(record) = self.tile_records.get(index) else {
+                    return Task::none();
+                };
+                self.folder_rename = Some(FolderRename {
+                    record: index,
+                    value: record.name.clone(),
+                });
+                iced::widget::operation::focus(FOLDER_RENAME_ID)
+            }
+            Message::FolderRenameChanged(value) => {
+                if let Some(rename) = &mut self.folder_rename {
+                    rename.value = value.chars().take(FOLDER_NAME_MAX_CHARS).collect();
+                }
+                Task::none()
+            }
+            Message::SubmitFolderRename => {
+                self.commit_folder_rename();
+                iced::widget::operation::focus(INPUT_ID)
+            }
             Message::ToggleList => {
+                if self.consume_suppressed_click() {
+                    return Task::none();
+                }
+                self.folder_rename = None;
                 self.list_visible = !self.list_visible;
                 self.clamp_tile_scroll();
                 self.ensure_icons();
                 Task::none()
             }
-            Message::Rail(action) => self.run_rail_action(action),
+            Message::Rail(action) => {
+                if self.consume_suppressed_click() {
+                    Task::none()
+                } else {
+                    self.folder_rename = None;
+                    self.run_rail_action(action)
+                }
+            }
             Message::ScrollBy(delta) => {
                 if self.power_menu {
                     return Task::none();
@@ -593,9 +658,33 @@ impl Launcher {
 
     fn close_folder(&mut self) {
         self.folder_open = None;
+        self.folder_rename = None;
         self.tile_scroll = 0.0;
         self.clamp_tile_scroll();
         self.ensure_icons();
+    }
+
+    fn commit_folder_rename(&mut self) {
+        let Some(rename) = self.folder_rename.take() else {
+            return;
+        };
+        let Some(record) = self.tile_records.get_mut(rename.record) else {
+            return;
+        };
+        if !record.is_folder() {
+            return;
+        }
+        let name = rename
+            .value
+            .trim()
+            .chars()
+            .take(FOLDER_NAME_MAX_CHARS)
+            .collect::<String>();
+        if record.name == name {
+            return;
+        }
+        record.name = name;
+        self.after_tile_change();
     }
 
     fn on_query_changed(&mut self, query: String) -> Task<Message> {
@@ -1202,6 +1291,12 @@ impl Launcher {
             && point.y <= PANEL_HEIGHT
     }
 
+    fn pointer_in_folder_rename_field(&self, point: Point) -> bool {
+        let left = RAIL_WIDTH + LIST_WIDTH + 44.0;
+        let right = PANEL_WIDTH - 40.0;
+        point.x >= left && point.x <= right && point.y >= 0.0 && point.y <= FOLDER_HEADER
+    }
+
     fn list_row_at(&self, point: Point) -> Option<usize> {
         if !self.list_visible
             || point.x < RAIL_WIDTH
@@ -1305,6 +1400,14 @@ impl Launcher {
         let Some(point) = self.cursor else {
             return;
         };
+        if self.folder_rename.is_some() {
+            if self.pointer_in_folder_rename_field(point) {
+                return;
+            }
+            self.commit_folder_rename();
+            self.suppress_click = true;
+            return;
+        }
         if let Some(metrics) = self.scrollbar_metrics()
             && point.x >= PANEL_WIDTH - TILE_GUTTER
             && point.y >= metrics.track_top
@@ -1592,8 +1695,17 @@ impl Launcher {
             .style(panel_style)
             .into();
         if self.power_menu {
-            let overlay = self.power_overlay();
-            stack(vec![panel, overlay])
+            let scrim = mouse_area(
+                container(space())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(power_scrim_style),
+            )
+            .on_press(Message::ClosePowerMenu);
+            // Only the card itself is opaque; the surrounding positioned
+            // layer stays translucent to pointer input so outside clicks
+            // reach the scrim below it.
+            stack(vec![panel, scrim.into(), self.power_flyout()])
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
@@ -1604,14 +1716,7 @@ impl Launcher {
 
     /// Built-in power flyout shown above the taskbar in the bottom-left
     /// corner, over a dimmed scrim that closes it on an outside click.
-    fn power_overlay(&self) -> Element<'_, Message> {
-        let scrim = mouse_area(
-            container(space())
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(power_scrim_style),
-        )
-        .on_press(Message::ClosePowerMenu);
+    fn power_flyout(&self) -> Element<'_, Message> {
         let flyout = container(
             column![
                 container(
@@ -1654,7 +1759,7 @@ impl Launcher {
             left: 8.0,
         })
         .style(power_flyout_style);
-        let positioned = container(flyout)
+        let positioned = container(opaque(flyout))
             .width(Length::Fill)
             .height(Length::Fill)
             .align_x(Alignment::Start)
@@ -1665,7 +1770,7 @@ impl Launcher {
                 bottom: 8.0,
                 left: 8.0,
             });
-        opaque(stack(vec![scrim.into(), opaque(positioned)]))
+        positioned.into()
     }
 
     fn rail(&self) -> Element<'_, Message> {
@@ -1942,8 +2047,16 @@ impl Launcher {
         let Some(record) = self.tile_records.get(record_index) else {
             return space().into();
         };
-        let title = folder_label(record);
         let count = record.apps.len();
+        let rename_active = self
+            .folder_rename
+            .as_ref()
+            .is_some_and(|rename| rename.record == record_index);
+        let rename_value = self
+            .folder_rename
+            .as_ref()
+            .filter(|rename| rename.record == record_index)
+            .map_or("", |rename| rename.value.as_str());
         let back_icon = canvas(RailIcon::new(
             RailIconKind::Back,
             Color::from_rgb8(0xe6, 0xe6, 0xe6),
@@ -1962,35 +2075,67 @@ impl Launcher {
         .padding(Padding::ZERO)
         .on_press(Message::CloseFolder)
         .style(rail_button_style);
-        container(
-            row![
-                back,
-                text(title)
+        let title: Element<'_, Message> = if rename_active {
+            text_input("Папка", rename_value)
+                .id(FOLDER_RENAME_ID)
+                .on_input(Message::FolderRenameChanged)
+                .on_submit(Message::SubmitFolderRename)
+                .padding(Padding {
+                    top: 5.0,
+                    right: 8.0,
+                    bottom: 5.0,
+                    left: 8.0,
+                })
+                .size(13)
+                .font(Font {
+                    weight: Weight::Semibold,
+                    ..UI_FONT
+                })
+                .width(Length::Fill)
+                .style(folder_rename_style)
+                .into()
+        } else {
+            button(
+                text(folder_label(record))
                     .size(13)
                     .font(Font {
                         weight: Weight::Semibold,
                         ..UI_FONT
                     })
                     .color(Color::WHITE),
-                space().width(Length::Fill),
-                text(format!("{count}"))
-                    .size(11)
-                    .font(UI_FONT)
-                    .color(muted()),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .height(Length::Fixed(FOLDER_HEADER))
-        .padding(Padding {
-            top: 8.0,
-            right: 14.0,
-            bottom: 0.0,
-            left: 4.0,
-        })
-        .align_y(Alignment::Center)
-        .into()
+            )
+            .padding(Padding {
+                top: 4.0,
+                right: 6.0,
+                bottom: 4.0,
+                left: 6.0,
+            })
+            .on_press(Message::StartFolderRename)
+            .style(folder_title_style)
+            .into()
+        };
+        let mut header_row = row![back].spacing(8).align_y(Alignment::Center);
+        header_row = header_row.push(title);
+        if !rename_active {
+            header_row = header_row.push(space().width(Length::Fill));
+        }
+        header_row = header_row.push(
+            text(format!("{count}"))
+                .size(11)
+                .font(UI_FONT)
+                .color(muted()),
+        );
+        container(header_row)
+            .width(Length::Fill)
+            .height(Length::Fixed(FOLDER_HEADER))
+            .padding(Padding {
+                top: 8.0,
+                right: 14.0,
+                bottom: 0.0,
+                left: 4.0,
+            })
+            .align_y(Alignment::Center)
+            .into()
     }
 
     fn folder_cell(&self, app_id: Option<&str>) -> Element<'static, Message> {
@@ -2589,6 +2734,45 @@ fn search_style(_theme: &Theme, status: text_input::Status) -> text_input::Style
     }
 }
 
+fn folder_title_style(_theme: &Theme, status: button::Status) -> button::Style {
+    let background = match status {
+        button::Status::Hovered => Some(Background::Color(Color::from_rgb8(0x33, 0x33, 0x33))),
+        button::Status::Pressed => Some(Background::Color(Color::from_rgb8(0x3d, 0x3d, 0x3d))),
+        button::Status::Active | button::Status::Disabled => None,
+    };
+    button::Style {
+        background,
+        text_color: Color::WHITE,
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 2.0.into(),
+        },
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+fn folder_rename_style(_theme: &Theme, status: text_input::Status) -> text_input::Style {
+    let focused = matches!(status, text_input::Status::Focused { .. });
+    text_input::Style {
+        background: Background::Color(Color::from_rgb8(0x1a, 0x1a, 0x1a)),
+        border: Border {
+            color: if focused {
+                accent()
+            } else {
+                Color::from_rgb8(0x55, 0x55, 0x55)
+            },
+            width: 1.0,
+            radius: 2.0.into(),
+        },
+        icon: muted(),
+        placeholder: Color::from_rgb8(0x8a, 0x8a, 0x8a),
+        value: Color::WHITE,
+        selection: Color::from_rgba(0.0, 0.47, 0.83, 0.55),
+    }
+}
+
 fn row_style(selected: bool, dragged: bool, status: button::Status) -> button::Style {
     let background = if dragged {
         match status {
@@ -2665,8 +2849,10 @@ fn tile_style(
 }
 
 fn power_scrim_style(_theme: &Theme) -> container::Style {
+    // Keep the scrim fully opaque: the stack layer can be reused between
+    // frames, and a translucent scrim would accumulate darkening on redraw.
     container::Style {
-        background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.34))),
+        background: Some(Background::Color(Color::from_rgb8(0x18, 0x18, 0x18))),
         ..container::Style::default()
     }
 }
@@ -2680,11 +2866,10 @@ fn power_flyout_style(_theme: &Theme) -> container::Style {
             width: 1.0,
             radius: 4.0.into(),
         },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.5),
-            offset: iced::Vector::new(0.0, 4.0),
-            blur_radius: 18.0,
-        },
+        // Avoid a blurred shadow here: iced_tiny_skia draws shadows without
+        // clipping to the damaged region, so every hover redraw would blend
+        // the shadow over the flyout again and darken it.
+        shadow: Shadow::default(),
         ..container::Style::default()
     }
 }
@@ -2847,6 +3032,7 @@ mod tests {
             list_scroll: 0.0,
             tile_scroll: 0.0,
             folder_open: None,
+            folder_rename: None,
             power_menu: false,
             cursor: None,
             drag: None,
@@ -2979,6 +3165,7 @@ mod tests {
             list_scroll: 0.0,
             tile_scroll: 0.0,
             folder_open: None,
+            folder_rename: None,
             power_menu: false,
             cursor: None,
             drag: None,
@@ -3276,6 +3463,58 @@ mod tests {
         assert!(state.power_menu);
         let _ = state.update(Message::ClosePowerMenu);
         assert!(!state.power_menu);
+        let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
+        let _ = std::fs::remove_dir_all(state.tiles.path().parent().expect("temp dir"));
+    }
+    #[test]
+    fn folder_title_renames_inline_and_persists() {
+        let mut state = state_with(catalog_n(3), &[], "", "folder-rename");
+        state.tile_records = vec![
+            TileRecord {
+                apps: vec!["app-00".to_string(), "app-01".to_string()],
+                name: String::new(),
+            },
+            TileRecord {
+                apps: vec!["app-02".to_string()],
+                name: String::new(),
+            },
+        ];
+        state.folder_open = Some(0);
+
+        let _ = state.update(Message::StartFolderRename);
+        let rename = state.folder_rename.as_ref().expect("rename active");
+        assert_eq!(rename.record, 0);
+        assert_eq!(rename.value, "");
+
+        // Escape cancels the rename first and keeps the folder open.
+        let _ = state.update(Message::Dismiss);
+        assert!(state.folder_rename.is_none());
+        assert_eq!(state.folder_open, Some(0));
+
+        let _ = state.update(Message::StartFolderRename);
+        let _ = state.update(Message::FolderRenameChanged("  Работа  ".to_string()));
+        // Enter in the rename field must not activate a search result.
+        let _ = state.update(Message::ActivateSelected);
+        assert!(state.folder_rename.is_some());
+        let _ = state.update(Message::SubmitFolderRename);
+        assert!(state.folder_rename.is_none());
+        assert_eq!(state.tile_records[0].name, "Работа");
+        let _ = state.update(Message::ActivateSelected);
+        assert_eq!(state.folder_open, Some(0));
+        assert!(!state.history.path().exists());
+
+        let saved = TileStore::load(state.tiles.path().to_path_buf());
+        let records = saved.records().expect("saved tile layout");
+        assert_eq!(records[0].name, "Работа");
+
+        // A pointer press outside the field commits the edit.
+        let _ = state.update(Message::StartFolderRename);
+        let _ = state.update(Message::FolderRenameChanged("Игры".to_string()));
+        let _ = state.update(Message::CursorMoved(Point::new(500.0, 300.0)));
+        let _ = state.update(Message::PointerPressed);
+        assert!(state.folder_rename.is_none());
+        assert_eq!(state.tile_records[0].name, "Игры");
+
         let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
         let _ = std::fs::remove_dir_all(state.tiles.path().parent().expect("temp dir"));
     }
