@@ -16,16 +16,20 @@ use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use iced::advanced::Renderer as _;
+use iced::advanced::widget::{Operation, Tree, Widget};
+use iced::advanced::{Clipboard, Layout, Shell, layout, renderer};
 use iced::font::Weight;
+use iced::mouse;
 use iced::widget::canvas;
 use iced::widget::{
     button, column, container, image, mouse_area, opaque, row, space, stack, svg, text, text_input,
 };
 use iced::{
-    Alignment, Background, Border, Color, Element, Font, Length, Padding, Point, Rectangle,
-    Renderer, Shadow, Subscription, Task, Theme,
+    Alignment, Background, Border, Color, Element, Event, Font, Length, Padding, Point, Rectangle,
+    Renderer, Shadow, Size, Subscription, Task, Theme,
 };
 use iced_layershell::to_layer_message;
 use lumen_apps::app_icons::{self, AppIcon};
@@ -112,6 +116,18 @@ const TILE_PADDING_BOTTOM: f32 = 11.0;
 const PANEL_GAP: f32 = 0.0;
 /// Gap between the panel and the left screen edge.
 pub(crate) const PANEL_MARGIN: f32 = 0.0;
+/// Frame interval for smooth scrolling and other lightweight transitions.
+const ANIMATION_FRAME: Duration = Duration::from_millis(16);
+/// Exponential response rate of smooth scrolling (higher = snappier).
+const SCROLL_STIFFNESS: f32 = 18.0;
+/// Below this distance the scroll animation snaps to its target.
+const SCROLL_SNAP_EPSILON: f32 = 0.35;
+/// Duration of the power flyout slide-in.
+const POWER_REVEAL_DURATION: f32 = 0.14;
+/// Distance the power flyout travels into place.
+const POWER_SLIDE: f32 = 8.0;
+/// Margin between the power flyout and the panel edges when settled.
+const POWER_MARGIN: f32 = 8.0;
 
 /// Font used for all launcher text (closest installed match to Segoe UI).
 const UI_FONT: Font = Font::with_name("Inter");
@@ -181,6 +197,15 @@ struct TileHit {
     existing: Option<usize>,
     /// Index where a dropped item would be inserted.
     insertion: usize,
+}
+
+/// Visible row window and pixel offset for the tile grid viewport.
+#[derive(Debug, Clone, Copy, Default)]
+struct TileWindow {
+    start_row: usize,
+    end_row: usize,
+    offset: f32,
+    columns: usize,
 }
 
 /// Geometry of the vertical tile scrollbar in panel coordinates.
@@ -299,6 +324,10 @@ pub enum Message {
     ClosePowerMenu,
     /// Run a power action from the flyout.
     Power(PowerAction),
+    /// A system power command finished; the error is shown in the flyout.
+    PowerFinished(Result<(), String>),
+    /// Animation frame with the current clock instant.
+    AnimationTick(Instant),
 }
 
 /// Launcher application state.
@@ -322,13 +351,21 @@ pub struct Launcher {
     tile_records: Vec<TileRecord>,
     list_visible: bool,
     list_scroll: f32,
+    list_scroll_target: f32,
     tile_scroll: f32,
+    tile_scroll_target: f32,
+    /// Last frame instant while any UI animation is running.
+    animation_tick: Option<Instant>,
     /// Folder currently opened in the tile area, as an index into `tile_records`.
     folder_open: Option<usize>,
     /// Active inline rename of the open folder.
     folder_rename: Option<FolderRename>,
     /// Whether the built-in power flyout is open.
     power_menu: bool,
+    /// Progress of the power flyout slide-in (`0.0`..=`1.0`).
+    power_reveal: f32,
+    /// Last power action error shown inside the flyout.
+    power_error: Option<String>,
     /// Last pointer position inside the launcher surface.
     cursor: Option<Point>,
     /// Active or pending drag from the list or tile grid.
@@ -408,10 +445,15 @@ impl Launcher {
             tile_records: Vec::new(),
             list_visible: true,
             list_scroll: 0.0,
+            list_scroll_target: 0.0,
             tile_scroll: 0.0,
+            tile_scroll_target: 0.0,
+            animation_tick: None,
             folder_open: None,
             folder_rename: None,
             power_menu: false,
+            power_reveal: 0.0,
+            power_error: None,
             cursor: None,
             drag: None,
             scrollbar_drag: None,
@@ -470,7 +512,7 @@ impl Launcher {
             Message::WindowClosed => iced::exit(),
             Message::Dismiss => {
                 if self.power_menu {
-                    self.power_menu = false;
+                    self.close_power_menu();
                     Task::none()
                 } else if self.folder_rename.is_some() {
                     self.folder_rename = None;
@@ -497,7 +539,7 @@ impl Launcher {
                 if generation == self.query_generation && self.applied_query != self.query {
                     self.applied_query = self.query.clone();
                     self.selected = 0;
-                    self.list_scroll = 0.0;
+                    self.reset_list_scroll();
                     self.rebuild_results();
                 }
                 Task::none()
@@ -547,7 +589,7 @@ impl Launcher {
                 {
                     self.folder_open = Some(index);
                     self.folder_rename = None;
-                    self.tile_scroll = 0.0;
+                    self.reset_tile_scroll();
                     self.ensure_icons();
                 }
                 Task::none()
@@ -613,9 +655,7 @@ impl Launcher {
                 {
                     self.scroll_tiles_by(delta);
                 } else {
-                    let max = self.max_scroll();
-                    self.list_scroll = (self.list_scroll - delta).clamp(0.0, max);
-                    self.ensure_icons();
+                    self.scroll_list_by(delta);
                 }
                 Task::none()
             }
@@ -637,18 +677,36 @@ impl Launcher {
                 Task::none()
             }
             Message::TogglePowerMenu => {
-                self.power_menu = !self.power_menu;
                 if self.power_menu {
-                    self.drag = None;
-                    self.scrollbar_drag = None;
+                    self.close_power_menu();
+                } else {
+                    self.open_power_menu();
                 }
                 Task::none()
             }
             Message::ClosePowerMenu => {
-                self.power_menu = false;
+                self.close_power_menu();
                 Task::none()
             }
             Message::Power(action) => self.run_power_action(action),
+            Message::PowerFinished(result) => match result {
+                Ok(()) => iced::exit(),
+                Err(err) => {
+                    eprintln!("[lumen-launcher] power action failed: {err}");
+                    self.power_error = Some(err);
+                    Task::none()
+                }
+            },
+            Message::AnimationTick(now) => {
+                let dt = self
+                    .animation_tick
+                    .and_then(|last| now.checked_duration_since(last))
+                    .unwrap_or(ANIMATION_FRAME)
+                    .min(Duration::from_millis(64));
+                self.animation_tick = Some(now);
+                self.advance_animations(dt);
+                Task::none()
+            }
             // Layer-shell control messages generated by `to_layer_message`
             // are handled by the runtime.
             _ => Task::none(),
@@ -667,7 +725,7 @@ impl Launcher {
     fn close_folder(&mut self) {
         self.folder_open = None;
         self.folder_rename = None;
-        self.tile_scroll = 0.0;
+        self.reset_tile_scroll();
         self.clamp_tile_scroll();
         self.ensure_icons();
     }
@@ -703,7 +761,7 @@ impl Launcher {
         if self.query.trim().is_empty() {
             self.applied_query = self.query.clone();
             self.selected = 0;
-            self.list_scroll = 0.0;
+            self.reset_list_scroll();
             self.rebuild_results();
             return Task::none();
         }
@@ -783,10 +841,10 @@ impl Launcher {
                 self.launch_app(index)
             }
             RailAction::Power => {
-                self.power_menu = !self.power_menu;
                 if self.power_menu {
-                    self.drag = None;
-                    self.scrollbar_drag = None;
+                    self.close_power_menu();
+                } else {
+                    self.open_power_menu();
                 }
                 Task::none()
             }
@@ -815,25 +873,29 @@ impl Launcher {
         iced::exit()
     }
 
-    /// Runs an action chosen in the built-in power flyout.
+    /// Runs an action chosen in the built-in power flyout. System actions
+    /// run `systemctl` off the UI thread and report a failure back into the
+    /// flyout instead of closing the launcher silently.
     fn run_power_action(&mut self, action: PowerAction) -> Task<Message> {
-        let result = match action {
-            PowerAction::Sleep => spawn_system_command("suspend"),
-            PowerAction::Shutdown => spawn_system_command("poweroff"),
-            PowerAction::Reboot => spawn_system_command("reboot"),
-            PowerAction::Logout => Command::new("labwc")
-                .arg("--exit")
-                .spawn()
-                .map(|_| ())
-                .map_err(|err| format!("labwc --exit: {err}")),
-        };
-        match result {
-            Ok(()) => iced::exit(),
-            Err(err) => {
-                eprintln!("[lumen-launcher] power action failed: {err}");
-                Task::none()
-            }
+        if action == PowerAction::Logout {
+            return match Command::new("labwc").arg("--exit").spawn() {
+                Ok(_) => iced::exit(),
+                Err(err) => {
+                    let err = format!("labwc --exit: {err}");
+                    eprintln!("[lumen-launcher] power action failed: {err}");
+                    self.power_error = Some(err);
+                    Task::none()
+                }
+            };
         }
+        let Some(verb) = system_power_verb(action) else {
+            return Task::none();
+        };
+        self.power_error = None;
+        Task::perform(
+            async move { smol::unblock(move || run_system_power(verb)).await },
+            Message::PowerFinished,
+        )
     }
 
     fn settings_app(&self) -> Option<usize> {
@@ -874,7 +936,7 @@ impl Launcher {
         if !matches!(self.source, Source::Applications) {
             self.tile_apps.clear();
             self.tile_records.clear();
-            self.tile_scroll = 0.0;
+            self.reset_tile_scroll();
             return;
         }
         let mut order = Vec::new();
@@ -1082,6 +1144,94 @@ impl Launcher {
             .collect()
     }
 
+    /// Visible entries plus the pixel offset of the first one relative to the
+    /// top of the viewport, used to keep partially scrolled rows clipped
+    /// instead of shifting the whole list down by their height.
+    fn visible_list_entries(&self) -> (Vec<ListEntry>, f32) {
+        let entries = self.visible_entries();
+        let first_top = entries
+            .first()
+            .map_or(self.list_scroll, |entry| entry.top());
+        let offset = (self.list_scroll - first_top).max(0.0);
+        (entries, offset)
+    }
+
+    fn reset_list_scroll(&mut self) {
+        self.list_scroll = 0.0;
+        self.list_scroll_target = 0.0;
+    }
+
+    fn reset_tile_scroll(&mut self) {
+        self.tile_scroll = 0.0;
+        self.tile_scroll_target = 0.0;
+    }
+
+    fn open_power_menu(&mut self) {
+        self.power_menu = true;
+        self.power_reveal = 0.0;
+        self.power_error = None;
+        self.animation_tick = None;
+        self.drag = None;
+        self.scrollbar_drag = None;
+    }
+
+    fn close_power_menu(&mut self) {
+        self.power_menu = false;
+        self.power_reveal = 0.0;
+        self.power_error = None;
+    }
+
+    fn scroll_animating(&self) -> bool {
+        (self.list_scroll - self.list_scroll_target).abs() > f32::EPSILON
+            || (self.tile_scroll - self.tile_scroll_target).abs() > f32::EPSILON
+    }
+
+    fn power_animating(&self) -> bool {
+        self.power_menu && self.power_reveal < 1.0
+    }
+
+    fn animation_running(&self) -> bool {
+        self.scroll_animating() || self.power_animating()
+    }
+
+    fn scroll_list_by(&mut self, delta: f32) {
+        let max = self.max_scroll();
+        let was_idle = !self.animation_running();
+        self.list_scroll_target = (self.list_scroll_target - delta).clamp(0.0, max);
+        if was_idle {
+            self.list_scroll = self.list_scroll.clamp(0.0, max);
+            self.animation_tick = None;
+        }
+    }
+
+    fn scroll_tiles_by(&mut self, delta: f32) {
+        let max = self.tile_max_scroll();
+        let was_idle = !self.animation_running();
+        self.tile_scroll_target = (self.tile_scroll_target - delta).clamp(0.0, max);
+        if was_idle {
+            self.tile_scroll = self.tile_scroll.clamp(0.0, max);
+            self.animation_tick = None;
+        }
+        self.ensure_icons();
+    }
+
+    /// Advances smooth scrolling and the flyout reveal by one frame.
+    fn advance_animations(&mut self, dt: Duration) {
+        let seconds = dt.as_secs_f32().clamp(0.001, 0.064);
+        let response = 1.0 - (-seconds * SCROLL_STIFFNESS).exp();
+        let list_moved = approach(&mut self.list_scroll, self.list_scroll_target, response);
+        let tile_moved = approach(&mut self.tile_scroll, self.tile_scroll_target, response);
+        if self.power_menu && self.power_reveal < 1.0 {
+            self.power_reveal = (self.power_reveal + seconds / POWER_REVEAL_DURATION).min(1.0);
+        }
+        if list_moved || tile_moved {
+            self.ensure_icons();
+        }
+        if !self.animation_running() {
+            self.animation_tick = None;
+        }
+    }
+
     fn ensure_selected_visible(&mut self) {
         let (entries, _) = self.list_layout();
         let Some(entry) = entries
@@ -1093,14 +1243,20 @@ impl Launcher {
         let viewport = self.list_viewport_height();
         let top = entry.top();
         let bottom = top + entry.height();
-        if top < self.list_scroll {
-            self.list_scroll = top;
-        } else if bottom > self.list_scroll + viewport {
-            self.list_scroll = bottom - viewport;
+        let mut target = self.list_scroll_target;
+        if top < target {
+            target = top;
+        } else if bottom > target + viewport {
+            target = bottom - viewport;
         }
         let max = self.max_scroll();
-        self.list_scroll = self.list_scroll.clamp(0.0, max);
-        self.ensure_icons();
+        let target = target.clamp(0.0, max);
+        if target != self.list_scroll_target {
+            if !self.animation_running() {
+                self.animation_tick = None;
+            }
+            self.list_scroll_target = target;
+        }
     }
 
     /// Resolves and caches icons only for rows and tiles currently visible.
@@ -1241,27 +1397,41 @@ impl Launcher {
     }
 
     fn clamp_tile_scroll(&mut self) {
-        self.tile_scroll = self.tile_scroll.clamp(0.0, self.tile_max_scroll());
+        let max = self.tile_max_scroll();
+        self.tile_scroll = self.tile_scroll.clamp(0.0, max);
+        self.tile_scroll_target = self.tile_scroll_target.clamp(0.0, max);
     }
 
-    fn scroll_tiles_by(&mut self, delta: f32) {
-        self.tile_scroll = (self.tile_scroll - delta).clamp(0.0, self.tile_max_scroll());
-        self.ensure_icons();
+    fn tile_window(&self) -> TileWindow {
+        let count = self.tile_layout_len();
+        if count == 0 {
+            return TileWindow::default();
+        }
+        let columns = self.tile_columns().max(1);
+        let total_rows = count.div_ceil(columns);
+        let start_row = ((self.tile_scroll / TILE_STEP).floor() as usize).min(total_rows - 1);
+        let offset = (self.tile_scroll - start_row as f32 * TILE_STEP).max(0.0);
+        let visible_rows = (self.tile_viewport_height() / TILE_STEP).ceil() as usize + 1;
+        let end_row = start_row
+            .saturating_add(visible_rows)
+            .saturating_add(1)
+            .min(total_rows);
+        TileWindow {
+            start_row,
+            end_row,
+            offset,
+            columns,
+        }
     }
 
     fn visible_tile_range(&self) -> (usize, usize) {
         let count = self.tile_layout_len();
+        let window = self.tile_window();
         if count == 0 {
             return (0, 0);
         }
-        let columns = self.tile_columns().max(1);
-        let start_row = (self.tile_scroll / TILE_STEP).floor() as usize;
-        let visible_rows = (self.tile_viewport_height() / TILE_STEP).ceil() as usize + 1;
-        let start = start_row.saturating_mul(columns).min(count);
-        let end = start_row
-            .saturating_add(visible_rows)
-            .saturating_mul(columns)
-            .min(count);
+        let start = window.start_row.saturating_mul(window.columns).min(count);
+        let end = window.end_row.saturating_mul(window.columns).min(count);
         (start, end)
     }
 
@@ -1499,7 +1669,9 @@ impl Launcher {
         };
         let travel = (metrics.track_height - metrics.thumb_height).max(1.0);
         let ratio = ((pointer_y - grab_offset - metrics.track_top) / travel).clamp(0.0, 1.0);
-        self.tile_scroll = ratio * self.tile_max_scroll();
+        let position = ratio * self.tile_max_scroll();
+        self.tile_scroll = position;
+        self.tile_scroll_target = position;
         self.ensure_icons();
     }
 
@@ -1665,7 +1837,7 @@ impl Launcher {
         );
         self.folder_open = None;
         self.folder_rename = None;
-        self.tile_scroll = 0.0;
+        self.reset_tile_scroll();
         self.after_tile_change();
     }
 
@@ -1793,7 +1965,7 @@ impl Launcher {
                 .is_some_and(TileRecord::is_folder)
         {
             self.folder_open = None;
-            self.tile_scroll = 0.0;
+            self.reset_tile_scroll();
         }
         self.clamp_tile_scroll();
         self.ensure_icons();
@@ -1818,6 +1990,9 @@ impl Launcher {
                 },
                 |key| dismiss_stream(key.events.clone()),
             ));
+        }
+        if self.animation_running() {
+            subscriptions.push(iced::time::every(ANIMATION_FRAME).map(Message::AnimationTick));
         }
         Subscription::batch(subscriptions)
     }
@@ -1874,48 +2049,76 @@ impl Launcher {
     /// Built-in power flyout shown above the taskbar in the bottom-left
     /// corner, over a dimmed scrim that closes it on an outside click.
     fn power_flyout(&self) -> Element<'_, Message> {
-        let flyout = container(
-            column![
+        let mut items = column![
+            container(
+                text("Питание")
+                    .size(11)
+                    .font(Font {
+                        weight: Weight::Semibold,
+                        ..UI_FONT
+                    })
+                    .color(muted()),
+            )
+            .width(Length::Fill)
+            .padding(Padding {
+                top: 4.0,
+                right: 12.0,
+                bottom: 6.0,
+                left: 14.0,
+            })
+        ]
+        .spacing(2)
+        .width(Length::Fill);
+        if let Some(error) = &self.power_error {
+            items = items.push(
                 container(
-                    text("Питание")
+                    text(error)
                         .size(11)
-                        .font(Font {
-                            weight: Weight::Semibold,
-                            ..UI_FONT
-                        })
-                        .color(muted()),
+                        .font(UI_FONT)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                        .color(danger()),
                 )
                 .width(Length::Fill)
                 .padding(Padding {
-                    top: 4.0,
+                    top: 0.0,
                     right: 12.0,
-                    bottom: 6.0,
+                    bottom: 4.0,
                     left: 14.0,
-                }),
-                power_button(RailIconKind::Sleep, "Спящий режим", PowerAction::Sleep),
-                power_button(
-                    RailIconKind::Power,
-                    "Завершение работы",
-                    PowerAction::Shutdown
-                ),
-                power_button(RailIconKind::Restart, "Перезагрузка", PowerAction::Reboot),
-                power_button(
-                    RailIconKind::SignOut,
-                    "Выход из системы",
-                    PowerAction::Logout
-                ),
-            ]
-            .spacing(2)
-            .width(Length::Fill),
-        )
-        .width(Length::Fixed(300.0))
-        .padding(Padding {
-            top: 8.0,
-            right: 8.0,
-            bottom: 8.0,
-            left: 8.0,
-        })
-        .style(power_flyout_style);
+                })
+                .clip(true),
+            );
+        }
+        items = items
+            .push(power_button(
+                RailIconKind::Sleep,
+                "Спящий режим",
+                PowerAction::Sleep,
+            ))
+            .push(power_button(
+                RailIconKind::Power,
+                "Завершение работы",
+                PowerAction::Shutdown,
+            ))
+            .push(power_button(
+                RailIconKind::Restart,
+                "Перезагрузка",
+                PowerAction::Reboot,
+            ))
+            .push(power_button(
+                RailIconKind::SignOut,
+                "Выход из системы",
+                PowerAction::Logout,
+            ));
+        let flyout = container(items)
+            .width(Length::Fixed(300.0))
+            .padding(Padding {
+                top: 8.0,
+                right: 8.0,
+                bottom: 8.0,
+                left: 8.0,
+            })
+            .style(power_flyout_style);
+        let reveal = ease_out_cubic(self.power_reveal.clamp(0.0, 1.0));
         let positioned = container(opaque(flyout))
             .width(Length::Fill)
             .height(Length::Fill)
@@ -1924,8 +2127,8 @@ impl Launcher {
             .padding(Padding {
                 top: 0.0,
                 right: 0.0,
-                bottom: 8.0,
-                left: 8.0,
+                bottom: POWER_MARGIN - POWER_SLIDE * (1.0 - reveal),
+                left: POWER_MARGIN,
             });
         positioned.into()
     }
@@ -2057,26 +2260,15 @@ impl Launcher {
     }
 
     fn app_list(&self) -> Element<'_, Message> {
-        let entries = self.visible_entries();
-        let leading = entries
-            .first()
-            .map(|entry| (entry.top() - self.list_scroll).max(0.0))
-            .unwrap_or(0.0);
+        let (entries, offset) = self.visible_list_entries();
         let mut list = column![].width(Length::Fill).spacing(0);
-        if leading > 0.5 {
-            list = list.push(space().height(Length::Fixed(leading)));
-        }
         for entry in entries {
             match entry {
                 ListEntry::Section { label, .. } => list = list.push(section_label(label)),
                 ListEntry::Row { index, row, .. } => list = list.push(self.result_row(index, row)),
             }
         }
-        container(list)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .clip(true)
-            .into()
+        ScrollClip::new(list, offset).into()
     }
 
     fn tile_area(&self) -> Element<'_, Message> {
@@ -2084,25 +2276,11 @@ impl Launcher {
         let inner_width = (PANEL_WIDTH - area_left - TILE_TRAILING_GAP - TILE_GUTTER).max(0.0);
         let grid_width = self.tile_grid_width();
         let grid_offset = ((inner_width - grid_width) / 2.0).max(0.0).floor();
-        let columns = self.tile_columns().max(1);
+        let window = self.tile_window();
+        let columns = window.columns.max(1);
         let count = self.tile_layout_len();
-        let total_rows = if count == 0 {
-            0
-        } else {
-            count.div_ceil(columns)
-        };
-        let start_row = if total_rows == 0 {
-            0
-        } else {
-            ((self.tile_scroll / TILE_STEP).floor() as usize).min(total_rows - 1)
-        };
-        let leading = if total_rows == 0 {
-            0.0
-        } else {
-            (start_row as f32 * TILE_STEP - self.tile_scroll).max(0.0)
-        };
-        let visible_rows = (self.tile_viewport_height() / TILE_STEP).ceil() as usize + 1;
-        let end_row = (start_row + visible_rows + 1).min(total_rows);
+        let start_row = window.start_row;
+        let end_row = window.end_row;
         let folder_mode = self.active_folder().is_some();
         let folder_apps = if folder_mode {
             self.folder_apps()
@@ -2112,9 +2290,6 @@ impl Launcher {
         let drag = self.drag.as_ref().filter(|drag| drag.active);
 
         let mut grid = column![].width(Length::Fixed(grid_width)).spacing(TILE_GAP);
-        if leading > 0.5 && total_rows > 0 {
-            grid = grid.push(space().height(Length::Fixed(leading)));
-        }
         for row_index in start_row..end_row {
             let mut tile_row = row![].width(Length::Fixed(grid_width)).spacing(TILE_GAP);
             for column in 0..columns {
@@ -2173,7 +2348,7 @@ impl Launcher {
             left = left.push(self.folder_header(folder_index));
         }
         left = left.push(
-            container(grid)
+            container(ScrollClip::new(grid, window.offset))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .padding(Padding {
@@ -2183,8 +2358,7 @@ impl Launcher {
                     left: grid_offset,
                 })
                 .align_x(Alignment::Start)
-                .align_y(Alignment::Start)
-                .clip(true),
+                .align_y(Alignment::Start),
         );
         let scrollbar = canvas(TileScrollbar {
             metrics: self.scrollbar_metrics(),
@@ -2499,6 +2673,155 @@ impl Launcher {
     }
 }
 
+/// A clipped vertical viewport that shifts its child by a pixel offset.
+/// The child layout itself is translated, so pointer hit-testing matches what
+/// is visible, while drawing is clipped through a renderer layer.
+struct ScrollClip<'a> {
+    content: Element<'a, Message>,
+    offset: f32,
+}
+
+impl<'a> ScrollClip<'a> {
+    fn new(content: impl Into<Element<'a, Message>>, offset: f32) -> Self {
+        Self {
+            content: content.into(),
+            offset,
+        }
+    }
+}
+
+impl<'a> Widget<Message, Theme, Renderer> for ScrollClip<'a> {
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let size = limits.resolve(Length::Fill, Length::Fill, Size::ZERO);
+        let content_limits = layout::Limits::new(Size::ZERO, Size::new(size.width, f32::INFINITY));
+        let content =
+            self.content
+                .as_widget_mut()
+                .layout(&mut tree.children[0], renderer, &content_limits);
+        layout::Node::with_children(size, vec![content.move_to(Point::new(0.0, -self.offset))])
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content.as_widget_mut().operate(
+            &mut tree.children[0],
+            layout.child(0),
+            renderer,
+            operation,
+        );
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let cursor = if cursor.is_over(bounds) {
+            cursor
+        } else {
+            mouse::Cursor::Unavailable
+        };
+        let visible = bounds.intersection(viewport).unwrap_or(bounds);
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout.child(0),
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            &visible,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        let bounds = layout.bounds();
+        let cursor = if cursor.is_over(bounds) {
+            cursor
+        } else {
+            mouse::Cursor::Unavailable
+        };
+        let visible = bounds.intersection(viewport).unwrap_or(bounds);
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout.child(0),
+            cursor,
+            &visible,
+            renderer,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let Some(clipped) = bounds.intersection(viewport) else {
+            return;
+        };
+        let child_layout = layout.child(0);
+        renderer.with_layer(clipped, |renderer| {
+            self.content.as_widget().draw(
+                &tree.children[0],
+                renderer,
+                theme,
+                style,
+                child_layout,
+                cursor,
+                &clipped,
+            );
+        });
+    }
+}
+
+impl<'a> From<ScrollClip<'a>> for Element<'a, Message> {
+    fn from(clip: ScrollClip<'a>) -> Self {
+        Self::new(clip)
+    }
+}
+
 fn folder_label(record: &TileRecord) -> String {
     let name = record.name.trim();
     if name.is_empty() {
@@ -2669,6 +2992,25 @@ fn spawn_backdrop() -> Option<(ChildStdin, smol::channel::Receiver<()>)> {
     Some((stdin, receiver))
 }
 
+/// Cubic ease-out for short interface transitions.
+fn ease_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+/// Moves `current` toward `target`, snapping when close enough. Returns
+/// `true` while a visible movement is still in progress.
+fn approach(current: &mut f32, target: f32, response: f32) -> bool {
+    let diff = target - *current;
+    if diff.abs() <= SCROLL_SNAP_EPSILON {
+        *current = target;
+        false
+    } else {
+        *current += diff * response;
+        true
+    }
+}
+
 /// Resolves the directory opened by a rail shortcut: the configured XDG
 /// user directory when it exists, otherwise the home directory.
 fn folder_target(
@@ -2803,20 +3145,42 @@ fn terminal_available(command: &str) -> bool {
     env::split_paths(&path).any(|dir| dir.join(program).is_file())
 }
 
-/// Runs `loginctl <verb>` and falls back to `systemctl <verb>` when logind's
-/// CLI is not installed.
-fn spawn_system_command(verb: &str) -> Result<(), String> {
-    let mut last_error = None;
-    for program in ["loginctl", "systemctl"] {
-        match Command::new(program).arg(verb).spawn() {
-            Ok(_) => return Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                last_error = Some(format!("{program}: {err}"));
-            }
-            Err(err) => return Err(format!("{program} {verb}: {err}")),
-        }
+/// `systemctl` verb for a power flyout action; logout is handled separately
+/// through `labwc --exit` and has no systemd verb.
+fn system_power_verb(action: PowerAction) -> Option<&'static str> {
+    match action {
+        PowerAction::Sleep => Some("suspend"),
+        PowerAction::Shutdown => Some("poweroff"),
+        PowerAction::Reboot => Some("reboot"),
+        PowerAction::Logout => None,
     }
-    Err(last_error.unwrap_or_else(|| format!("no loginctl or systemctl for {verb}")))
+}
+
+/// Builds the non-blocking `systemctl` invocation for a power action.
+/// `loginctl` in current systemd versions has no `suspend`/`poweroff`/
+/// `reboot` verbs, so systemd is always addressed through `systemctl`.
+fn system_power_command(verb: &str) -> Command {
+    let mut command = Command::new("systemctl");
+    command.args(["--no-block", "--no-ask-password", verb]);
+    command
+}
+
+/// Runs a prepared power command and turns a missing binary or non-zero exit
+/// status into an error suitable for the flyout.
+fn run_power_command(command: &mut Command, label: &str) -> Result<(), String> {
+    let status = command.status().map_err(|err| format!("{label}: {err}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{label}: {status}"))
+    }
+}
+
+/// Runs a non-blocking `systemctl` power command to completion so its exit
+/// status can be reported in the flyout.
+fn run_system_power(verb: &'static str) -> Result<(), String> {
+    let mut command = system_power_command(verb);
+    run_power_command(&mut command, &format!("systemctl {verb}"))
 }
 
 fn accent() -> Color {
@@ -3198,10 +3562,15 @@ mod tests {
             tile_records: Vec::new(),
             list_visible: true,
             list_scroll: 0.0,
+            list_scroll_target: 0.0,
             tile_scroll: 0.0,
+            tile_scroll_target: 0.0,
+            animation_tick: None,
             folder_open: None,
             folder_rename: None,
             power_menu: false,
+            power_reveal: 0.0,
+            power_error: None,
             cursor: None,
             drag: None,
             scrollbar_drag: None,
@@ -3331,10 +3700,15 @@ mod tests {
             tile_records: Vec::new(),
             list_visible: true,
             list_scroll: 0.0,
+            list_scroll_target: 0.0,
             tile_scroll: 0.0,
+            tile_scroll_target: 0.0,
+            animation_tick: None,
             folder_open: None,
             folder_rename: None,
             power_menu: false,
+            power_reveal: 0.0,
+            power_error: None,
             cursor: None,
             drag: None,
             scrollbar_drag: None,
@@ -3376,6 +3750,16 @@ mod tests {
         assert_eq!((PANEL_WIDTH, PANEL_HEIGHT), (656.0, 639.0));
     }
 
+    fn settle_scroll(state: &mut Launcher) {
+        for _ in 0..240 {
+            if !state.scroll_animating() {
+                return;
+            }
+            state.advance_animations(Duration::from_millis(16));
+        }
+        assert!(!state.scroll_animating(), "scroll animation did not settle");
+    }
+
     #[test]
     fn scrolling_keeps_selection_visible_and_clamps_to_content() {
         let catalog: Vec<LauncherApp> = (0..60)
@@ -3385,12 +3769,63 @@ mod tests {
         assert!(state.max_scroll() > 0.0);
         state.selected = 59;
         state.ensure_selected_visible();
+        assert!(state.list_scroll_target > 0.0);
+        settle_scroll(&mut state);
         assert!(state.list_scroll > 0.0);
         let max = state.max_scroll();
         let _ = state.update(Message::ScrollBy(-100_000.0));
+        assert_eq!(state.list_scroll_target, max);
+        settle_scroll(&mut state);
         assert_eq!(state.list_scroll, max);
         let _ = state.update(Message::ScrollBy(100_000.0));
+        settle_scroll(&mut state);
         assert_eq!(state.list_scroll, 0.0);
+        let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn smooth_scroll_advances_gradually_and_stops_at_rest() {
+        let mut state = state_with(catalog_n(60), &[], "", "smooth-list");
+        let _ = state.update(Message::ScrollBy(-102.0));
+        assert_eq!(state.list_scroll, 0.0);
+        assert!(state.list_scroll_target > 0.0);
+        assert!(state.scroll_animating());
+        let target = state.list_scroll_target;
+        state.advance_animations(Duration::from_millis(16));
+        assert!(state.list_scroll > 0.0 && state.list_scroll < target);
+        let first = state.list_scroll;
+        state.advance_animations(Duration::from_millis(16));
+        assert!(state.list_scroll > first && state.list_scroll < target);
+        settle_scroll(&mut state);
+        assert_eq!(state.list_scroll, target);
+        assert!(!state.scroll_animating());
+        assert!(state.animation_tick.is_none());
+        let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn bottom_list_row_is_fully_visible_at_max_scroll() {
+        let mut state = state_with(catalog_n(60), &[], "", "bottom-row");
+        let _ = state.update(Message::ScrollBy(-100_000.0));
+        settle_scroll(&mut state);
+        let viewport = state.list_viewport_height();
+        let (entries, offset) = state.visible_list_entries();
+        let first = entries.first().expect("visible entries");
+        assert!(offset >= 0.0 && offset < first.height());
+        let last = entries.last().expect("last visible entry");
+        let screen_top = last.top() - state.list_scroll;
+        let screen_bottom = screen_top + last.height();
+        assert!(screen_top >= -0.01 && screen_top < viewport);
+        assert!(
+            (screen_bottom - viewport).abs() < 0.01,
+            "bottom row ends at {screen_bottom}, viewport is {viewport}"
+        );
+        let content_height: f32 = entries.iter().map(|entry| entry.height()).sum();
+        assert!((content_height - offset - viewport).abs() < 0.01);
+        match last {
+            ListEntry::Row { index, .. } => assert_eq!(*index, 59),
+            ListEntry::Section { .. } => panic!("last entry should be a row"),
+        }
         let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
     }
 
@@ -3507,12 +3942,14 @@ mod tests {
             300.0,
         )));
         let _ = state.update(Message::ScrollBy(-120.0));
+        settle_scroll(&mut state);
         assert!(state.tile_scroll > 0.0);
         assert_eq!(state.list_scroll, 0.0);
         let first_tile_scroll = state.tile_scroll;
 
         let _ = state.update(Message::CursorMoved(Point::new(RAIL_WIDTH + 80.0, 300.0)));
         let _ = state.update(Message::ScrollBy(-120.0));
+        settle_scroll(&mut state);
         assert!(state.list_scroll > 0.0);
         assert_eq!(state.tile_scroll, first_tile_scroll);
 
@@ -3521,10 +3958,136 @@ mod tests {
             300.0,
         )));
         let _ = state.update(Message::ScrollBy(-100_000.0));
+        settle_scroll(&mut state);
         assert_eq!(state.tile_scroll, tile_max);
         let _ = state.update(Message::ScrollBy(100_000.0));
+        settle_scroll(&mut state);
         assert_eq!(state.tile_scroll, 0.0);
 
+        let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
+        let _ = std::fs::remove_dir_all(state.tiles.path().parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn tile_scroll_is_pixel_smooth_and_bottom_row_is_reachable() {
+        let mut state = state_with(catalog_n(30), &[], "", "tile-smooth");
+        let _ = state.update(Message::CursorMoved(Point::new(
+            RAIL_WIDTH + LIST_WIDTH + 120.0,
+            300.0,
+        )));
+        let _ = state.update(Message::ScrollBy(-30.0));
+        settle_scroll(&mut state);
+        let window = state.tile_window();
+        assert_eq!(window.start_row, 0);
+        assert!((window.offset - 30.0).abs() < 0.01);
+        let _ = state.update(Message::ScrollBy(-100_000.0));
+        settle_scroll(&mut state);
+        let window = state.tile_window();
+        let total_rows = state.tile_layout_len().div_ceil(state.tile_columns());
+        assert_eq!(window.end_row, total_rows);
+        let last = total_rows - 1;
+        let last_bottom = last as f32 * TILE_STEP - state.tile_scroll + TILE_SIZE;
+        assert!((last_bottom - state.tile_viewport_height()).abs() < 0.01);
+
+        // A header shrinks the viewport so the maximum scroll has a
+        // fractional row offset, which must still end flush with the bottom.
+        state.tile_records = vec![TileRecord {
+            apps: (0..30).map(|index| format!("app-{index:02}")).collect(),
+            name: "Все".to_string(),
+        }];
+        state.folder_open = Some(0);
+        state.reset_tile_scroll();
+        let _ = state.update(Message::ScrollBy(-100_000.0));
+        settle_scroll(&mut state);
+        let window = state.tile_window();
+        let total_rows = state.tile_layout_len().div_ceil(state.tile_columns());
+        assert_eq!(window.end_row, total_rows);
+        assert!(window.offset > 0.0);
+        let last_bottom = (total_rows - 1) as f32 * TILE_STEP - state.tile_scroll + TILE_SIZE;
+        assert!(
+            (last_bottom - state.tile_viewport_height()).abs() < 0.01,
+            "last tile bottom {last_bottom}, viewport {}",
+            state.tile_viewport_height()
+        );
+        let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
+        let _ = std::fs::remove_dir_all(state.tiles.path().parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn power_actions_use_systemctl_for_system_verbs() {
+        assert_eq!(system_power_verb(PowerAction::Sleep), Some("suspend"));
+        assert_eq!(system_power_verb(PowerAction::Shutdown), Some("poweroff"));
+        assert_eq!(system_power_verb(PowerAction::Reboot), Some("reboot"));
+        assert_eq!(system_power_verb(PowerAction::Logout), None);
+        for verb in ["suspend", "poweroff", "reboot"] {
+            let command = system_power_command(verb);
+            assert_eq!(command.get_program(), "systemctl");
+            let args: Vec<&str> = command
+                .get_args()
+                .map(|arg| arg.to_str().expect("utf-8 argument"))
+                .collect();
+            assert_eq!(args, ["--no-block", "--no-ask-password", verb]);
+        }
+    }
+
+    #[test]
+    fn power_flyout_slide_animates_and_stops_at_rest() {
+        let mut state = state_with(catalog_n(2), &[], "", "power-reveal");
+        let _ = state.update(Message::TogglePowerMenu);
+        assert!(state.power_menu);
+        assert_eq!(state.power_reveal, 0.0);
+        assert!(state.animation_running());
+        state.advance_animations(Duration::from_millis(16));
+        assert!(state.power_reveal > 0.0 && state.power_reveal < 1.0);
+        for _ in 0..120 {
+            if !state.animation_running() {
+                break;
+            }
+            state.advance_animations(Duration::from_millis(16));
+        }
+        assert_eq!(state.power_reveal, 1.0);
+        assert!(!state.animation_running());
+        assert!(state.animation_tick.is_none());
+        let _ = state.update(Message::ClosePowerMenu);
+        assert!(!state.power_menu);
+        assert_eq!(state.power_reveal, 0.0);
+        assert!(!state.animation_running());
+        let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
+        let _ = std::fs::remove_dir_all(state.tiles.path().parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn power_command_reports_success_and_failure() {
+        let mut ok = Command::new("true");
+        assert!(run_power_command(&mut ok, "systemctl reboot").is_ok());
+        let mut failed = Command::new("sh");
+        failed.args(["-c", "exit 7"]);
+        let err = run_power_command(&mut failed, "systemctl poweroff")
+            .expect_err("non-zero exit must be reported");
+        assert!(err.contains("systemctl poweroff"), "{err}");
+        assert!(err.contains("exit status: 7"), "{err}");
+        let mut missing = Command::new("/nonexistent/systemctl");
+        let err = run_power_command(&mut missing, "systemctl suspend")
+            .expect_err("missing command must be reported");
+        assert!(err.contains("systemctl suspend"), "{err}");
+    }
+
+    #[test]
+    fn power_failure_keeps_flyout_open_and_shows_error() {
+        let mut state = state_with(catalog_n(2), &[], "", "power-error");
+        let _ = state.update(Message::TogglePowerMenu);
+        assert!(state.power_menu);
+        let _ = state.update(Message::PowerFinished(Err(
+            "systemctl poweroff: permission denied".to_string(),
+        )));
+        assert!(state.power_menu);
+        assert_eq!(
+            state.power_error.as_deref(),
+            Some("systemctl poweroff: permission denied")
+        );
+        let _ = state.update(Message::ClosePowerMenu);
+        assert!(!state.power_menu);
+        assert!(state.power_error.is_none());
         let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
         let _ = std::fs::remove_dir_all(state.tiles.path().parent().expect("temp dir"));
     }
