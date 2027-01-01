@@ -121,6 +121,11 @@ Step 4. Check locally.
 
 Step 5. Run and check in labwc.
   How to run — see section 5 "How to test".
+  After each code or config change, also apply it to the running live
+  session immediately: rebuild the release binaries and restart
+  `lumen-session` (or the affected service) in the live session without
+  stopping labwc, unless the user asks otherwise. Do UI tests in nested or
+  headless labwc first.
 
 Step 6. Update the state files.
   After each change:
@@ -554,6 +559,10 @@ TYPICAL PROBLEMS
         gh run list -R mars74da4p/lumen-de --limit 5
         gh run watch
 
+  - After code or config changes, update the live labwc session immediately:
+    rebuild release binaries and restart `lumen-session` (or the affected
+    service) without stopping labwc.
+
   - After each change update:
       ROADMAP.md            — checkboxes;
       docs/STATUS.md        — log and next steps;
@@ -702,6 +711,11 @@ X11/XFCE. Это нормально: для разработки мы можем
 
 Шаг 5. Запусти и проверь в labwc.
   Как запускать — в разделе 5 «Как тестировать».
+  После каждого изменения кода или конфигов сразу применяй его и к рабочей
+  (живой) сессии: пересобери release-бинарники и перезапусти `lumen-session`
+  (или затронутый сервис) в живой сессии без остановки labwc, если
+  пользователь не попросил иначе. UI-тесты при этом проводи во вложенном
+  или headless labwc.
 
 Шаг 6. Обнови файлы состояния.
   После каждого изменения:
@@ -1134,6 +1148,10 @@ RUST
 
         gh run list -R mars74da4p/lumen-de --limit 5
         gh run watch
+
+  - После изменений кода или конфигов сразу обновляй живую сессию labwc:
+    пересобери release-бинарники и перезапусти `lumen-session` (или
+    затронутый сервис) без остановки labwc.
 
   - После каждого изменения обновляй:
       ROADMAP.md            — чекбоксы;

@@ -14,7 +14,7 @@ Last updated: 2027-01-01.
 | Phase 2 — Window ops | complete: tasks, pinned apps, workspaces, battery, sound, network, MPRIS "now playing", widget zones, wallpaper and desktop ready |
 | Phase 3 — Launcher | complete: Windows 10 "Start" menu, `.desktop` catalog, fuzzy search, history, tiles with folders and trash, drag&drop, renaming, scrollbar, power menu, opening without a black bar, backdrop and single-instance |
 | Workspace | 12 crates build, 164 tests pass |
-| CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), green (run `53164242057` on `6e952b7`, rerun attempt 2) |
+| CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), green (run `53179468177` on `4b5d51e`, rerun attempt 2) |
 | Public repository | https://github.com/mars74da4p/lumen-de |
 
 ## What Already Works
@@ -1171,12 +1171,23 @@ Phase 3 measurements (2026-12-31, release):
   the second icon in place and closed the menu. `./scripts/check.sh` is green
   (fmt, clippy `-D warnings`, 164 tests: apps 16, common 7, config 9, desktop
   20, launcher 60, panel 36, session 9, wallpaper 7).
+- **Live session.** The running labwc session was updated immediately after
+  the change: `lumen-session` and its panel/wallpaper/desktop children were
+  restarted on the new release binaries without stopping `labwc` or the open
+  terminal. The workflow in `GUIDE.txt` and `docs/STATUS.md` now records that
+  code and config changes must be applied to the live session right away;
+  `HANDOFF.local.md` has the same rule.
+- **Commit:** `4b5d51e` (`feat(desktop): add remove-from-desktop context action`);
+  CI run `53179468177` — success (attempt 2).
 
 ## How to Continue
 
 1. Read `README.md`, `ROADMAP.md`, `docs/ARCHITECTURE.md`, and this file.
 2. Take the first open task from `ROADMAP.md` (currently — Phase 4, notifications and OSD).
-3. After changes, run `./scripts/check.sh` and `cargo run -p lumen-ctl -- doctor`.
+3. After changes, run `./scripts/check.sh` and `cargo run -p lumen-ctl -- doctor`;
+   after a green build, immediately apply the changes to the live labwc session
+   (rebuild release and restart `lumen-session` or the affected service) without
+   stopping labwc, unless the user asks otherwise.
 4. Update checkboxes in `ROADMAP.md` and the journal entry in this file.
 5. Commit changes in Conventional Commits style and push to `main`
    (before pushing, make sure CI and local checks are green).
@@ -1198,7 +1209,7 @@ Phase 3 measurements (2026-12-31, release):
 | Phase 2 — Window ops | завершена: задачи, закреплённые приложения, столы, батарея, звук, сеть, MPRIS «сейчас играет», зоны виджетов, обои и рабочий стол готовы |
 | Phase 3 — Launcher | завершена: меню «Пуск» Windows 10, `.desktop`-каталог, fuzzy-поиск, история, плитки с папками и корзиной, drag&drop, переименование, скроллбар, меню питания, открытие без чёрной полосы, backdrop и single-instance |
 | Workspace | 12 крейтов собираются, 164 теста проходит |
-| CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), зелёный (run `53164242057` на `6e952b7`, rerun attempt 2) |
+| CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), зелёный (run `53179468177` на `4b5d51e`, rerun attempt 2) |
 | Публичный репозиторий | https://github.com/mars74da4p/lumen-de |
 
 ## Что уже работает
@@ -2359,12 +2370,23 @@ release `lumen-panel` ≈ 6.8 МиБ; тесты — 88.
   иконка осталась на месте, меню закрылось. `./scripts/check.sh` зелёный
   (fmt, clippy `-D warnings`, 164 теста: apps 16, common 7, config 9, desktop
   20, launcher 60, panel 36, session 9, wallpaper 7).
+- **Живая сессия.** После изменения работающая сессия labwc сразу обновлена:
+  `lumen-session` и его процессы panel/wallpaper/desktop перезапущены на новых
+  release-бинарниках без остановки `labwc` и открытого терминала. В рабочем
+  процессе в `GUIDE.txt` и `docs/STATUS.md` закреплено правило сразу применять
+  изменения кода и конфигов в живой сессии; то же правило добавлено в
+  `HANDOFF.local.md`.
+- **Коммит:** `4b5d51e` (`feat(desktop): add remove-from-desktop context action`);
+  CI run `53179468177` — success (attempt 2).
 
 ## Как продолжать работу
 
 1. Прочитать `README.md`, `ROADMAP.md`, `docs/ARCHITECTURE.md`, этот файл.
 2. Взять первую незакрытую задачу из `ROADMAP.md` (сейчас — Phase 4, уведомления и OSD).
-3. После изменений прогнать `./scripts/check.sh` и `cargo run -p lumen-ctl -- doctor`.
+3. После изменений прогнать `./scripts/check.sh` и `cargo run -p lumen-ctl -- doctor`;
+   после успешной сборки сразу применить изменения в живой сессии labwc
+   (пересобрать release и перезапустить `lumen-session` или затронутый сервис)
+   без остановки labwc, если пользователь не попросил иначе.
 4. Обновить чекбоксы в `ROADMAP.md` и запись в журнале этого файла.
 5. Закоммитить изменения в стиле Conventional Commits и запушить в `main`
    (перед пушем убедиться, что CI и локальные проверки зелёные).
