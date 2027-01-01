@@ -14,7 +14,7 @@ Last updated: 2027-01-01.
 | Phase 2 — Window ops | complete: tasks, pinned apps, workspaces, battery, sound, network, MPRIS "now playing", widget zones, wallpaper and desktop ready |
 | Phase 3 — Launcher | complete: Windows 10 "Start" menu, `.desktop` catalog, fuzzy search, history, tiles with folders and trash, drag&drop, renaming, scrollbar, power menu, opening without a black bar, backdrop and single-instance |
 | Workspace | 12 crates build, 169 tests pass |
-| CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), green (run `53179468177` on `4b5d51e`, rerun attempt 2) |
+| CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), green (run `53184429743` on `7bcaec9`) |
 | Public repository | https://github.com/mars74da4p/lumen-de |
 
 ## What Already Works
@@ -1225,6 +1225,8 @@ Phase 3 measurements (2026-12-31, release):
   `lumen-launcher` was installed to `~/.local/bin/lumen-launcher` and
   `lumen-session` was restarted (new session 144201, panel 144203, wallpaper
   144204, desktop 144205) without touching `labwc` 2245 or `qterminal` 118236.
+- **Commit:** `7bcaec9` (`feat(ui): add launcher context menus and fix desktop
+  open location`); CI run `53184429743` — success.
 
 ## How to Continue
 
@@ -1255,7 +1257,7 @@ Phase 3 measurements (2026-12-31, release):
 | Phase 2 — Window ops | завершена: задачи, закреплённые приложения, столы, батарея, звук, сеть, MPRIS «сейчас играет», зоны виджетов, обои и рабочий стол готовы |
 | Phase 3 — Launcher | завершена: меню «Пуск» Windows 10, `.desktop`-каталог, fuzzy-поиск, история, плитки с папками и корзиной, drag&drop, переименование, скроллбар, меню питания, открытие без чёрной полосы, backdrop и single-instance |
 | Workspace | 12 крейтов собираются, 169 тестов проходит |
-| CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), зелёный (run `53179468177` на `4b5d51e`, rerun attempt 2) |
+| CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), зелёный (run `53184429743` на `7bcaec9`) |
 | Публичный репозиторий | https://github.com/mars74da4p/lumen-de |
 
 ## Что уже работает
@@ -2472,6 +2474,8 @@ release `lumen-panel` ≈ 6.8 МиБ; тесты — 88.
   установлен в `~/.local/bin/lumen-launcher`, а `lumen-session` перезапущен
   (новые session 144201, panel 144203, wallpaper 144204, desktop 144205) без
   остановки `labwc` 2245 и `qterminal` 118236.
+- **Коммит:** `7bcaec9` (`feat(ui): add launcher context menus and fix desktop
+  open location`); CI run `53184429743` — success.
 
 ## Как продолжать работу
 
