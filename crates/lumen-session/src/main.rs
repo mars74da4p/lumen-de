@@ -6,6 +6,7 @@
 //! SIGTERM/SIGINT. The full session manager (D-Bus activation, systemd)
 //! lands in Phase 6.
 
+mod instance;
 mod log;
 mod supervisor;
 
@@ -34,6 +35,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let paths = LumenPaths::from_env();
     let config = match parse_args(env::args().skip(1), &paths)? {
         Some(config) => config,
+        None => return Ok(()),
+    };
+
+    let lock_path = paths.state_dir.join("session.lock");
+    let _session_lock = match instance::SessionLock::acquire(&lock_path)? {
+        Some(lock) => lock,
         None => return Ok(()),
     };
 
