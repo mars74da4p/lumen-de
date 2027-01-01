@@ -13,7 +13,7 @@ Last updated: 2027-01-01.
 | Phase 1 — Panel POC | complete: POC, multi-output, fractional scale, 30-minute soak passed |
 | Phase 2 — Window ops | complete: tasks, pinned apps, workspaces, battery, sound, network, MPRIS "now playing", widget zones, wallpaper and desktop ready |
 | Phase 3 — Launcher | complete: Windows 10 "Start" menu, `.desktop` catalog, fuzzy search, history, tiles with folders and trash, drag&drop, renaming, scrollbar, power menu, opening without a black bar, backdrop and single-instance |
-| Workspace | 12 crates build, 161 tests pass |
+| Workspace | 12 crates build, 164 tests pass |
 | CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), green (run `53164242057` on `6e952b7`, rerun attempt 2) |
 | Public repository | https://github.com/mars74da4p/lumen-de |
 
@@ -21,8 +21,8 @@ Last updated: 2027-01-01.
 
 - `cargo fmt --all -- --check` — no issues.
 - `cargo clippy --workspace --all-targets -- -D warnings` — no warnings.
-- `cargo test --workspace` — 161 tests: `lumen-apps` (16), `lumen-common` (7),
-  `lumen-config` (9), `lumen-desktop` (17), `lumen-launcher` (60),
+- `cargo test --workspace` — 164 tests: `lumen-apps` (16), `lumen-common` (7),
+  `lumen-config` (9), `lumen-desktop` (20), `lumen-launcher` (60),
   `lumen-panel` (36), `lumen-session` (9), `lumen-wallpaper` (7).
 - `cargo build --release --workspace` — builds; release binaries:
   `lumen-panel` ≈ 6.9 MiB, `lumen-wallpaper` ≈ 5.9 MiB, `lumen-desktop` ≈ 5.3 MiB
@@ -98,7 +98,11 @@ Last updated: 2027-01-01.
   the pin via inotify (`PinnedChanged`) without a restart. Hot reload of
   the catalog and config + `SIGUSR1`; verified in a live labwc session (9 icons,
   dragging `btop++` onto the panel → `btop` appeared in the panel, moving icons,
-  rubber-band selection, menu and unpin/hot reload).
+  rubber-band selection, menu and unpin/hot reload). The icon context menu also
+  offers "Delete from desktop": it moves the `.desktop` file to the XDG trash
+  with `gio trash` (or removes it directly if `gio` is unavailable), drops the
+  icon, its saved position and selection, closes the menu and persists
+  `desktop.toml`; verified in nested headless labwc.
 - Launcher scrolling: the app list and tile grid are rendered via a
   custom `ScrollClip` widget with real viewport clipping
   (`renderer.with_layer`), so the last list item at maximum scroll is fully
@@ -200,7 +204,7 @@ Phase 3 measurements (2026-12-31, release):
 | `lumen-ctl` | `doctor`, `version`, `help`; output in `[ok]` / `[--]` / `[!!]` style |
 | `lumen-panel` | Windows 10-style layer-shell panel (Lumen mark, clock/date, tasks with application icons for the active workspace only, task context menu "Minimize/Maximize/Restore/Close" and app pinning in `pinned.toml` with hot reload, dragging pinned and running buttons to reorder, workspaces, network/volume/battery with a green bolt while charging, MPRIS "now playing" indicator with `PlayPause` on click, `[panel.widgets]` zones, smooth hover transitions with a conditional 16 ms tick and disabling via `[ui] animations`), a panel on each output (`daemon` + `StartMode::AllScreens`), fractional scale, `--config`/`--check-config`, inotify hot reload + `SIGUSR1`, `lumen-launcher` on click with a reaper thread, `wlr-foreign-toplevel-management` tasks (click — activate/minimize), `ext-workspace-v1` workspaces (click — switch), status via UPower/NetworkManager/PipeWire (`zbus`, `wpctl`/`pactl`), MPRIS via `zbus` |
 | `lumen-wallpaper` | wallpaper on `Layer::Background` of each output: PNG/JPEG (fill/fit/stretch) or color from `[wallpaper]`, hot reload + `SIGUSR1`, click-through, fallback to color on image error |
-| `lumen-desktop` | `.desktop` icons from `XDG_DESKTOP_DIR` on a transparent `Layer::Bottom` (ARGB8888 via `layershellev`), column grid, hover/selection with smooth fade, double click — launch, dragging icons and groups with `desktop.toml`, drag to panel — pinning in `pinned.toml`, rubber-band selection with live preview, own desktop and icon menus appearing over 120 ms (4 px slide and fade) with a conditional condvar ticker, hot reload + `SIGUSR1`, animation disable via `[ui] animations` |
+| `lumen-desktop` | `.desktop` icons from `XDG_DESKTOP_DIR` on a transparent `Layer::Bottom` (ARGB8888 via `layershellev`), column grid, hover/selection with smooth fade, double click — launch, dragging icons and groups with `desktop.toml`, drag to panel — pinning in `pinned.toml`, rubber-band selection with live preview, own desktop and icon menus appearing over 120 ms (4 px slide and fade) with a conditional condvar ticker, remove-from-desktop icon action moves the `.desktop` file to the XDG trash, hot reload + `SIGUSR1`, animation disable via `[ui] animations` |
 | `lumen-launcher` | Windows 10 "Start" menu (656×639, 48 px rail, search, alphabetical list with sections, 3×6 medium tile grid from pinned/favorites/recent with an 8 px gap to the right of the third column, folders and `launcher-tiles.toml`, drag&drop from list and tiles, reordering and extracting apps in an open folder, inline folder renaming, trash button to delete the open folder with a return to automatic tiles after deleting the last record, separate scrollbar and wheel over tiles with line/pixel event deduplication, smooth list and tile scrolling with real viewport clipping and merged damage, opening by growing the layer-surface without a black bar, built-in power menu with a light appearance animation, `systemctl` commands and error display, hover/selection), `.desktop` catalog from XDG with `NoDisplay`/`Hidden`/`OnlyShowIn`/`NotShowIn` and localization, fuzzy search with 55 ms debounce, launch history, `--dmenu`/`--query`/`--check-config`, `KeyboardInteractivity::Exclusive`, transparent ARGB8888 backdrop on `Layer::Top` for outside clicks, single-instance socket toggle at `$XDG_RUNTIME_DIR/lumen-launcher.sock` |
 | `lumen-notifyd` | stub, Phase 4 |
 | `lumen-osd` | stub, Phase 4 |
@@ -229,8 +233,9 @@ Phase 3 measurements (2026-12-31, release):
 
 1. Phase 4: `lumen-notifyd` (`org.freedesktop.Notifications`) and `lumen-osd`.
 2. The user should check in a live session: typing in the search field (IME has not
-   been tested yet); opening via Super/"Start" click, folder trash, smooth panel/desktop
-   transitions and `[ui] animations = false`; bindings have been reloaded by labwc.
+   been tested yet); opening via Super/"Start" click, folder trash, deleting an icon
+   from its context menu, smooth panel/desktop transitions and
+   `[ui] animations = false`; bindings have been reloaded by labwc.
 3. `lumen-session`: add the remaining components (notifyd, etc.) as they become ready,
    D-Bus activation and systemd units — in Phase 6.
 
@@ -1145,6 +1150,28 @@ Phase 3 measurements (2026-12-31, release):
 - **Commit:** `6e952b7` (`feat(ui): add configurable motion and polish launcher`);
   CI run `53164242057` — success.
 
+### 2027-01-01 — remove desktop icon from its context menu
+
+- **Icon context menu.** The desktop icon right-click menu now has a
+  "Delete from desktop" entry after "Open location", separated by the same
+  light divider. `MenuAction::Delete` calls `trash_desktop_file`: `gio trash --`
+  moves the `.desktop` file to the XDG trash; if `gio` is unavailable, the file
+  is removed directly and a warning is logged. On success the icon is removed
+  from `items`, its entry is dropped from `positions` (saved to `desktop.toml`),
+  the label cache, hover, drag, selection and menu state are cleared, and the
+  context menu closes. On failure the icon stays in place and the error is
+  logged.
+- **Tests.** `icon_menu_offers_delete_from_desktop` checks the menu entry and
+  action; `deleting_desktop_icon_trashes_file_and_updates_state` verifies icon
+  removal, saved positions and menu/selection reset;
+  `failed_desktop_icon_delete_keeps_item` checks that a failed delete leaves
+  the desktop unchanged. In nested headless labwc with isolated XDG the icon
+  context menu showed the new item, clicking it moved `alpha.desktop` to
+  `Trash/files/alpha.desktop` with `Trash/info/alpha.desktop.trashinfo`, left
+  the second icon in place and closed the menu. `./scripts/check.sh` is green
+  (fmt, clippy `-D warnings`, 164 tests: apps 16, common 7, config 9, desktop
+  20, launcher 60, panel 36, session 9, wallpaper 7).
+
 ## How to Continue
 
 1. Read `README.md`, `ROADMAP.md`, `docs/ARCHITECTURE.md`, and this file.
@@ -1170,7 +1197,7 @@ Phase 3 measurements (2026-12-31, release):
 | Phase 1 — Panel POC | завершена: POC, multi-output, fractional scale, 30-мин soak пройден |
 | Phase 2 — Window ops | завершена: задачи, закреплённые приложения, столы, батарея, звук, сеть, MPRIS «сейчас играет», зоны виджетов, обои и рабочий стол готовы |
 | Phase 3 — Launcher | завершена: меню «Пуск» Windows 10, `.desktop`-каталог, fuzzy-поиск, история, плитки с папками и корзиной, drag&drop, переименование, скроллбар, меню питания, открытие без чёрной полосы, backdrop и single-instance |
-| Workspace | 12 крейтов собираются, 161 тест проходит |
+| Workspace | 12 крейтов собираются, 164 теста проходит |
 | CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), зелёный (run `53164242057` на `6e952b7`, rerun attempt 2) |
 | Публичный репозиторий | https://github.com/mars74da4p/lumen-de |
 
@@ -1178,8 +1205,8 @@ Phase 3 measurements (2026-12-31, release):
 
 - `cargo fmt --all -- --check` — без замечаний.
 - `cargo clippy --workspace --all-targets -- -D warnings` — без предупреждений.
-- `cargo test --workspace` — 161 тест: `lumen-apps` (16), `lumen-common` (7),
-  `lumen-config` (9), `lumen-desktop` (17), `lumen-launcher` (60),
+- `cargo test --workspace` — 164 теста: `lumen-apps` (16), `lumen-common` (7),
+  `lumen-config` (9), `lumen-desktop` (20), `lumen-launcher` (60),
   `lumen-panel` (36), `lumen-session` (9), `lumen-wallpaper` (7).
 - `cargo build --release --workspace` — собирается; release-бинарники:
   `lumen-panel` ≈ 6.9 МиБ, `lumen-wallpaper` ≈ 5.9 МиБ, `lumen-desktop` ≈ 5.3 МиБ
@@ -1255,7 +1282,11 @@ Phase 3 measurements (2026-12-31, release):
   закрепление через inotify (`PinnedChanged`) без перезапуска. Hot reload
   каталога и конфига + `SIGUSR1`; проверено в живой сессии labwc (9 иконок,
   drag `btop++` на панель → `btop` появился в панели, перемещение иконок,
-  резинка выделения, меню и открепление/hot reload).
+  резинка выделения, меню и открепление/hot reload). В меню иконки также есть
+  пункт «Удалить с рабочего стола»: он переносит `.desktop`-файл в XDG-корзину
+  через `gio trash` (или удаляет напрямую, если `gio` недоступна), убирает
+  иконку, её позицию и выделение, закрывает меню и сохраняет `desktop.toml`;
+  проверено во вложенном headless labwc.
 - Прокрутка лаунчера: список приложений и сетка плиток рисуются через
   собственный виджет `ScrollClip` с настоящей обрезкой по вьюпорту
   (`renderer.with_layer`), поэтому последний элемент списка при максимальной
@@ -1357,7 +1388,7 @@ release `lumen-panel` ≈ 6.8 МиБ; тесты — 88.
 | `lumen-ctl` | `doctor`, `version`, `help`; вывод в стиле `[ok]` / `[--]` / `[!!]` |
 | `lumen-panel` | layer-shell панель в стиле Windows 10 (знак Lumen, часы/дата, задачи с иконками приложений только активного рабочего стола, контекстное меню задачи «Свернуть/Развернуть/Восстановить/Закрыть» и закрепление приложений в `pinned.toml` с hot reload, перетаскивание закреплённых и запущенных кнопок для смены порядка, рабочие столы, сеть/звук/батарея с зелёной молнией при зарядке, MPRIS-индикатор «сейчас играет» с `PlayPause` по клику, зоны `[panel.widgets]`, плавные hover-переходы с условным тиком 16 мс и отключением через `[ui] animations`), панель на каждом выходе (`daemon` + `StartMode::AllScreens`), fractional scale, `--config`/`--check-config`, inotify hot reload + `SIGUSR1`, `lumen-launcher` по клику с reaper-потоком, задачи `wlr-foreign-toplevel-management` (клик — активация/сворачивание), столы `ext-workspace-v1` (клик — переключение), статус через UPower/NetworkManager/PipeWire (`zbus`, `wpctl`/`pactl`), MPRIS через `zbus` |
 | `lumen-wallpaper` | обои на `Layer::Background` каждого выхода: PNG/JPEG (fill/fit/stretch) или цвет из `[wallpaper]`, hot reload + `SIGUSR1`, click-through, fallback на цвет при ошибке картинки |
-| `lumen-desktop` | иконки `.desktop` из `XDG_DESKTOP_DIR` на прозрачном `Layer::Bottom` (ARGB8888 через `layershellev`), колоночная сетка, hover/выделение с плавным fade, двойной клик — запуск, drag иконок и групп с `desktop.toml`, drag на панель — закрепление в `pinned.toml`, резинка выделения с живым предпросмотром, собственные меню рабочего стола и иконок с появлением 120 мс (слайд 4 px и fade) и условным condvar-тикером, hot reload + `SIGUSR1`, отключение анимаций через `[ui] animations` |
+| `lumen-desktop` | иконки `.desktop` из `XDG_DESKTOP_DIR` на прозрачном `Layer::Bottom` (ARGB8888 через `layershellev`), колоночная сетка, hover/выделение с плавным fade, двойной клик — запуск, drag иконок и групп с `desktop.toml`, drag на панель — закрепление в `pinned.toml`, резинка выделения с живым предпросмотром, собственные меню рабочего стола и иконок с появлением 120 мс (слайд 4 px и fade) и условным condvar-тикером, удаление иконки с рабочего стола переносит `.desktop`-файл в XDG-корзину, hot reload + `SIGUSR1`, отключение анимаций через `[ui] animations` |
 | `lumen-launcher` | меню «Пуск» в стиле Windows 10 (656×639, рейка 48 px, поиск, алфавитный список с секциями, сетка medium-плиток 3×6 из закреплённых/избранных/недавних с промежутком 8 px справа от третьей колонки, папки и `launcher-tiles.toml`, drag&drop из списка и плиток, перестановка и извлечение приложений в открытой папке, inline-переименование папки, кнопка-корзина для удаления открытой папки с возвратом к автоматическим плиткам после удаления последней записи, отдельный скроллбар и колесо над плитками с дедупликацией line/pixel-событий, плавная прокрутка списка и плиток с настоящей обрезкой по вьюпорту и объединением damage, открытие ростом высоты layer-surface без чёрной полосы, встроенное меню питания с лёгкой анимацией появления, командами `systemctl` и показом ошибки, hover/выделение), каталог `.desktop` из XDG с `NoDisplay`/`Hidden`/`OnlyShowIn`/`NotShowIn` и локализацией, fuzzy-поиск с debounce 55 мс, история запусков, `--dmenu`/`--query`/`--check-config`, `KeyboardInteractivity::Exclusive`, прозрачный ARGB8888 backdrop на `Layer::Top` для клика вне, single-instance сокет-переключатель по `$XDG_RUNTIME_DIR/lumen-launcher.sock` |
 | `lumen-notifyd` | заглушка, Phase 4 |
 | `lumen-osd` | заглушка, Phase 4 |
@@ -1386,8 +1417,9 @@ release `lumen-panel` ≈ 6.8 МиБ; тесты — 88.
 
 1. Phase 4: `lumen-notifyd` (`org.freedesktop.Notifications`) и `lumen-osd`.
 2. Пользователю проверить в живой сессии ввод в поле поиска (IME пока не
-   проверялся); открытие по Super/клику «Пуск», корзину папки, плавные переходы
-   панели/рабочего стола и `[ui] animations = false`; бинды перечитаны labwc.
+   проверялся); открытие по Super/клику «Пуск», корзину папки, удаление иконки
+   через контекстное меню, плавные переходы панели/рабочего стола и
+   `[ui] animations = false`; бинды перечитаны labwc.
 3. `lumen-session`: добавить остальные компоненты (notifyd и т.д.) по мере их готовности,
    D-Bus activation и systemd units — в Phase 6.
 
@@ -2306,6 +2338,27 @@ release `lumen-panel` ≈ 6.8 МиБ; тесты — 88.
   конфиги не тронуты, временные тестовые файлы раскладки удалены.
 - **Коммит:** `6e952b7` (`feat(ui): add configurable motion and polish launcher`);
   CI run `53164242057` — success.
+
+### 2027-01-01 — удаление иконки с рабочего стола через контекстное меню
+
+- **Контекстное меню иконки.** В меню иконки по правому клику появился пункт
+  «Удалить с рабочего стола» после «Открыть расположение», отделённый таким же
+  светлым разделителем. `MenuAction::Delete` вызывает `trash_desktop_file`:
+  `gio trash --` переносит `.desktop`-файл в XDG-корзину; если `gio` недоступна,
+  файл удаляется напрямую с предупреждением в лог. При успехе иконка удаляется
+  из `items`, её запись убирается из `positions` (сохраняется в `desktop.toml`),
+  очищается кэш подписей, сбрасываются hover, drag, выделение и состояние меню,
+  закрывается. При ошибке иконка остаётся на месте, ошибка пишется в лог.
+- **Тесты.** `icon_menu_offers_delete_from_desktop` проверяет пункт меню и
+  действие; `deleting_desktop_icon_trashes_file_and_updates_state` — удаление
+  иконки, сохранение позиций и сброс меню/выделения;
+  `failed_desktop_icon_delete_keeps_item` — что неудачное удаление не меняет
+  рабочий стол. Во вложенном headless labwc с изолированными XDG меню иконки
+  показало новый пункт, клик перенёс `alpha.desktop` в
+  `Trash/files/alpha.desktop` с `Trash/info/alpha.desktop.trashinfo`, вторая
+  иконка осталась на месте, меню закрылось. `./scripts/check.sh` зелёный
+  (fmt, clippy `-D warnings`, 164 теста: apps 16, common 7, config 9, desktop
+  20, launcher 60, panel 36, session 9, wallpaper 7).
 
 ## Как продолжать работу
 

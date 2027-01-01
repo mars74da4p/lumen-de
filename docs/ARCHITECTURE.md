@@ -234,7 +234,11 @@ Ctrl+click adds/removes an icon (if the compositor delivers modifiers).
 A right click opens its own menu in the ARGB buffer: for the desktop — "Refresh",
 "Arrange Icons", separator, "Open Terminal"; for an icon — "Open"
 (bold), "Pin to taskbar" / "Unpin from taskbar" (according to
-the `pinned.toml` state), "Open Location". The menu is light (`#f3f3f3`),
+the `pinned.toml` state), "Open Location", "Delete from desktop". The last
+action moves the `.desktop` file to the XDG trash with `gio trash` (or
+removes it directly if `gio` is missing), drops the icon from the list, its saved
+position and the selection, closes the menu and persists `desktop.toml`.
+The menu is light (`#f3f3f3`),
 with a border, shadow, hover `#99d1ff` and separators; it closes on item selection,
 a click outside, or a repeated right click. Icon positions are stored in `desktop.toml` next to the
 active `config.toml` (`[[icon]] desktop_id/column/row`, atomic write);
@@ -754,7 +758,11 @@ Ctrl+клик добавляет/убирает иконку (если комп�
 ПКМ открывает собственное меню в ARGB-буфере: для рабочего стола — «Обновить»,
 «Упорядочить значки», разделитель, «Открыть терминал»; для иконки — «Открыть»
 (жирным), «Закрепить на панели задач» / «Открепить от панели задач» (по
-состоянию `pinned.toml`), «Открыть расположение». Меню светлое (`#f3f3f3`),
+состоянию `pinned.toml`), «Открыть расположение», «Удалить с рабочего стола».
+Последний пункт переносит `.desktop`-файл в XDG-корзину через `gio trash`
+(или удаляет его напрямую, если `gio` не установлен), убирает иконку из
+списка, её сохранённую позицию и выделение, закрывает меню и сохраняет
+`desktop.toml`. Меню светлое (`#f3f3f3`),
 с рамкой, тенью, hover `#99d1ff` и разделителями; закрывается выбором пункта,
 кликом вне или повторным ПКМ. Позиции иконок хранятся в `desktop.toml` рядом с
 активным `config.toml` (`[[icon]] desktop_id/column/row`, атомарная запись);

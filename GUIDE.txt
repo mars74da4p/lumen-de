@@ -393,7 +393,9 @@ DESKTOP (lumen-desktop)
       an icon (if modifiers are delivered);
   [x] RMB on empty space — custom menu ("Refresh", "Arrange icons",
       "Open terminal"); RMB on an icon — "Open", "Pin/Unpin to
-      taskbar", "Open location"; menus are drawn in the ARGB buffer;
+      taskbar", "Open location", "Delete from desktop"; the delete action
+      moves the .desktop file to the XDG trash via gio (or removes it directly);
+      menus are drawn in the ARGB buffer;
   [x] double click (< 400 ms) launches the application via lumen-apps::desktop;
   [x] dragging an icon or group (8 px threshold): ghost icon, snapping to
       the grid, saving positions to desktop.toml next to the active config.toml,
@@ -972,7 +974,9 @@ X11/XFCE. Это нормально: для разработки мы можем
       иконку (если доставлены модификаторы);
   [x] ПКМ по пустому месту — собственное меню («Обновить», «Упорядочить значки»,
       «Открыть терминал»); ПКМ по иконке — «Открыть», «Закрепить/Открепить на
-      панели задач», «Открыть расположение»; меню рисуются в ARGB-буфере;
+      панели задач», «Открыть расположение», «Удалить с рабочего стола»;
+      удаление переносит .desktop-файл в XDG-корзину через gio (или удаляет
+      напрямую); меню рисуются в ARGB-буфере;
   [x] двойной клик (< 400 мс) запускает приложение через lumen-apps::desktop;
   [x] перетаскивание иконки или группы (порог 8 px): ghost-иконка, привязка к
       сетке, сохранение позиций в desktop.toml рядом с активным config.toml,

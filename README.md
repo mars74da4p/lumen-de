@@ -63,6 +63,7 @@ current configuration or introduced through the starter configs.
   click launches an application, dragging moves icons (and groups) across the
   grid with positions saved in `desktop.toml`, dragging onto the panel pins an
   application in `pinned.toml`, left-drag rubber-band selection is supported,
+  the icon context menu can move a launcher to the trash ("Delete from desktop"),
   and the desktop and icon context menus have a light reveal animation.
 - **Launcher** (`lumen-launcher`) — a Windows 10-style Start menu: an
   alphabetical `.desktop` application list, a tile grid (pinned, desktop
@@ -113,7 +114,7 @@ and no Electron.
 | `themes/Lumen` | ready | labwc theme in the Catppuccin Mocha palette |
 | `lumen-panel` | Phase 2 complete | layer-shell Windows 10-style panel: Start, workspaces, active-workspace tasks (foreign-toplevel) with app icons and a context menu, pinned apps (`pinned.toml`, no window duplicates, hot reload), drag-to-reorder task and pinned buttons, smooth hover transitions, network/volume/battery, MPRIS "now playing", clock/date, multi-output, fractional scale, hot reload |
 | `lumen-wallpaper` | ready | wallpaper on each output's `Layer::Background`: PNG/JPEG or colour, fill/fit/stretch, hot reload, `SIGUSR1`, click-through |
-| `lumen-desktop` | ready | `.desktop` icons from the desktop directory on a transparent `Layer::Bottom`: blue hover/selection with fade, double click to launch, grid drag with `desktop.toml`, drag to the panel to pin, rubber-band selection, own desktop and icon menus with a smooth reveal, hot reload, `SIGUSR1` |
+| `lumen-desktop` | ready | `.desktop` icons from the desktop directory on a transparent `Layer::Bottom`: blue hover/selection with fade, double click to launch, grid drag with `desktop.toml`, drag to the panel to pin, rubber-band selection, removing an icon moves its launcher to the trash, own desktop and icon menus with a smooth reveal, hot reload, `SIGUSR1` |
 | `lumen-session` | v0 | supervisor for panel, wallpaper and desktop: logging, independent restart with backoff, SIGTERM/SIGINT |
 | `lumen-launcher` | ready | Windows 10 Start menu (656×639 panel, rail, alphabetical list, tiles with folders, rename, intra-folder reordering, pulling out and folder trash, drag&drop, dedicated scrollbar, smooth scrolling and black-strip-free opening, search, history, power menu, `--dmenu`), transparent backdrop for outside clicks and single-instance socket |
 | `lumen-notifyd` | stub | Phase 4 |
@@ -146,7 +147,10 @@ sudo apt install build-essential git curl pkg-config libwayland-dev libxkbcommon
 ```
 
 Install Rust through [rustup](https://rustup.rs/) if your distribution's Rust is
-older than 1.85.
+older than 1.85. Deleting a desktop icon moves its `.desktop` file to the XDG
+trash with `gio trash`; `gio` is part of `glib2` on Arch Linux and
+`libglib2.0-bin` on Debian/Ubuntu. If `gio` is not installed, the file is
+removed directly.
 
 ### 2. Build and install the binaries
 
@@ -420,8 +424,9 @@ Lumen рассчитан на установку поверх уже сущес�
   постоянной рамки, голубой hover и выделение с плавным fade, двойной клик
   запускает приложение, перетаскивание перемещает иконки (и группы) по сетке с
   сохранением позиций в `desktop.toml`, перетаскивание на панель закрепляет
-  приложение в `pinned.toml`; резинка выделения по ЛКМ и собственные контекстные
-  меню рабочего стола и иконок с лёгким появлением;
+  приложение в `pinned.toml`; резинка выделения по ЛКМ, удаление иконки через
+  контекстное меню («Удалить с рабочего стола» перемещает ярлык в корзину) и
+  собственные контекстные меню рабочего стола и иконок с лёгким появлением;
 - **лаунчер** (`lumen-launcher`) — меню «Пуск» в стиле Windows 10: алфавитный
   список `.desktop`-приложений, сетка плиток (закреплённые, избранные на
   рабочем столе, недавние), папки из плиток, fuzzy-поиск с debounce, иконки,
@@ -468,7 +473,7 @@ Lumen рассчитан на установку поверх уже сущес�
 | `themes/Lumen` | готово | тема labwc в палитре Catppuccin Mocha |
 | `lumen-panel` | Phase 2 завершена | layer-shell панель в стиле Windows 10: «Пуск», рабочие столы, задачи активного стола (foreign-toplevel) с иконками приложений и контекстным меню, закреплённые приложения (`pinned.toml`, без дублей окон, hot reload), перетаскивание кнопок задач и закреплённых для смены порядка, плавные hover-переходы, сеть/звук/батарея, индикатор MPRIS «сейчас играет», часы/дата, мульти-выход, fractional scale, hot reload |
 | `lumen-wallpaper` | готово | обои на `Layer::Background` каждого выхода: PNG/JPEG или цвет, fill/fit/stretch, hot reload, `SIGUSR1`, click-through |
-| `lumen-desktop` | готово | иконки `.desktop` из каталога рабочего стола на прозрачном `Layer::Bottom`: голубой hover/выделение с fade, двойной клик — запуск, drag по сетке с `desktop.toml`, drag на панель — закрепление, резинка выделения, собственные меню рабочего стола и иконок с плавным появлением, hot reload, `SIGUSR1` |
+| `lumen-desktop` | готово | иконки `.desktop` из каталога рабочего стола на прозрачном `Layer::Bottom`: голубой hover/выделение с fade, двойной клик — запуск, drag по сетке с `desktop.toml`, drag на панель — закрепление, резинка выделения, удаление иконки в корзину через меню, собственные меню рабочего стола и иконок с плавным появлением, hot reload, `SIGUSR1` |
 | `lumen-session` | v0 | супервизор панели, обоев и рабочего стола: лог, независимый перезапуск с backoff, SIGTERM/SIGINT |
 | `lumen-launcher` | готово | меню «Пуск» Windows 10 (панель 656×639, рейка, список по алфавиту, плитки с папками, переименованием, перестановкой внутри папки, извлечением и корзиной папки, drag&drop, отдельный скроллбар, плавная прокрутка и открытие без чёрной полосы, поиск, история, меню питания, `--dmenu`), прозрачный backdrop для клика вне и single-instance сокет |
 | `lumen-notifyd` | заглушка | Phase 4 |
@@ -500,7 +505,10 @@ sudo apt install build-essential git curl pkg-config libwayland-dev libxkbcommon
 ```
 
 Если в дистрибутиве Rust старше 1.85, установите его через
-[rustup](https://rustup.rs/).
+[rustup](https://rustup.rs/). Удаление иконки с рабочего стола отправляет
+`.desktop`-файл в XDG-корзину через `gio trash`; `gio` входит в пакет
+`glib2` в Arch Linux и `libglib2.0-bin` в Debian/Ubuntu. Если `gio` не
+установлен, файл удаляется напрямую.
 
 ### 2. Собрать и установить бинарники
 

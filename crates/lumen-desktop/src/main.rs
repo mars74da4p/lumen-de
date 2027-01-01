@@ -310,6 +310,7 @@ enum MenuAction {
     Pin(usize),
     Unpin(usize),
     OpenLocation(usize),
+    Delete(usize),
     Refresh,
     AutoArrange,
     OpenTerminal,
@@ -568,6 +569,12 @@ impl Desktop {
                         MenuAction::OpenLocation(index),
                         false,
                     ),
+                    (None, MenuAction::Launch(index), false),
+                    (
+                        Some("Удалить с рабочего стола"),
+                        MenuAction::Delete(index),
+                        false,
+                    ),
                 ]
             }
         };
@@ -657,6 +664,7 @@ impl Desktop {
                     .unwrap_or_else(|| self.desktop_dir.clone());
                 self.spawn_detached("xdg-open", &[], Some(&dir), "xdg-open");
             }
+            MenuAction::Delete(index) => self.delete_item(index),
             MenuAction::Refresh => self.reload_items(),
             MenuAction::AutoArrange => self.auto_arrange(),
             MenuAction::OpenTerminal => {
@@ -675,6 +683,37 @@ impl Desktop {
                 let dir = self.desktop_dir.clone();
                 self.spawn_detached(program, &args, Some(&dir), program);
             }
+        }
+    }
+
+    fn delete_item(&mut self, index: usize) {
+        self.delete_item_with(index, trash_desktop_file);
+    }
+
+    fn delete_item_with(&mut self, index: usize, remove: impl FnOnce(&Path) -> io::Result<()>) {
+        let Some(item) = self.items.get(index) else {
+            return;
+        };
+        let path = item.entry.path.clone();
+        let id = item.entry.id.clone();
+        if let Err(err) = remove(&path) {
+            eprintln!("[lumen-desktop] failed to remove {}: {err}", path.display());
+            return;
+        }
+
+        self.items.remove(index);
+        self.positions.remove(&id);
+        self.label_cache.clear();
+        self.hover.clear();
+        self.hover_fade.clear();
+        self.press = None;
+        self.drag = None;
+        self.selection.clear();
+        self.selection_box = None;
+        self.close_menu();
+        self.last_click = None;
+        if let Err(err) = save_positions(&self.positions_path(), &self.items, &self.positions) {
+            eprintln!("[lumen-desktop] failed to save icon positions: {err}");
         }
     }
 
@@ -1778,6 +1817,37 @@ fn handle_message(
     }
 }
 
+/// Moves a desktop launcher file to the XDG trash. If `gio` is unavailable,
+/// falls back to removing the launcher file directly.
+fn trash_desktop_file(path: &Path) -> io::Result<()> {
+    match Command::new("gio")
+        .arg("trash")
+        .arg("--")
+        .arg(path)
+        .output()
+    {
+        Ok(output) if output.status.success() => Ok(()),
+        Ok(output) => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let detail = stderr.trim();
+            let message = if detail.is_empty() {
+                format!("gio trash exited with {}", output.status)
+            } else {
+                format!("gio trash: {detail}")
+            };
+            Err(io::Error::other(message))
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            eprintln!(
+                "[lumen-desktop] gio not found; removing {} permanently",
+                path.display()
+            );
+            fs::remove_file(path)
+        }
+        Err(err) => Err(err),
+    }
+}
+
 fn load_items(dir: &Path) -> Vec<DesktopItem> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
@@ -2821,6 +2891,78 @@ mod tests {
         desktop.close_menu();
         assert!(!desktop.animating());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn icon_menu_offers_delete_from_desktop() {
+        let (mut desktop, dir) = desktop_with_animations("menu-delete", false);
+        desktop.open_menu(Id::MAIN, MenuKind::Icon(1), (100.0, 100.0));
+        let menu = desktop.menu.as_ref().expect("icon menu");
+        let entry = menu
+            .entries
+            .iter()
+            .find(|entry| entry.label.as_deref() == Some("Удалить с рабочего стола"))
+            .expect("delete action in icon menu");
+        assert_eq!(entry.action, MenuAction::Delete(1));
+        assert!(entry.enabled);
+        assert!(!entry.default);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_desktop_icon_trashes_file_and_updates_state() {
+        let dir = std::env::temp_dir().join(format!("lumen-desktop-delete-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let desktop_dir = dir.join("Desktop");
+        fs::create_dir_all(&desktop_dir).unwrap();
+        for (name, label) in [("alpha", "Alpha"), ("beta", "Beta")] {
+            fs::write(
+                desktop_dir.join(format!("{name}.desktop")),
+                format!("[Desktop Entry]\nType=Application\nName={label}\nExec=true\n"),
+            )
+            .unwrap();
+        }
+        let mut config = Config::default();
+        config.ui.animations = false;
+        let mut desktop =
+            Desktop::new(config, dir.join("config.toml"), desktop_dir.clone()).unwrap();
+        assert_eq!(
+            desktop
+                .items
+                .iter()
+                .map(|item| item.entry.id.as_str())
+                .collect::<Vec<_>>(),
+            ["alpha", "beta"]
+        );
+        desktop.positions.insert("alpha".to_string(), (1, 2));
+        desktop.positions.insert("beta".to_string(), (0, 0));
+        desktop.select_only(0);
+        desktop.open_menu(Id::MAIN, MenuKind::Icon(0), (100.0, 100.0));
+
+        desktop.delete_item_with(0, |path| fs::remove_file(path));
+
+        assert!(!desktop_dir.join("alpha.desktop").exists());
+        assert!(desktop_dir.join("beta.desktop").exists());
+        assert_eq!(desktop.items.len(), 1);
+        assert_eq!(desktop.items[0].entry.id, "beta");
+        assert!(desktop.selection.is_empty());
+        assert!(desktop.menu.is_none());
+        assert!(!desktop.positions.contains_key("alpha"));
+        assert_eq!(desktop.positions.get("beta"), Some(&(0, 0)));
+        let saved = load_positions(&desktop.positions_path());
+        assert!(saved.contains_key("beta"));
+        assert!(!saved.contains_key("alpha"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_desktop_icon_delete_keeps_item() {
+        let (mut desktop, dir) = desktop_with_animations("delete-fail", false);
+        desktop.select_only(0);
+        desktop.delete_item_with(0, |_| Err(io::Error::other("permission denied")));
+        assert_eq!(desktop.items.len(), 2);
+        assert_eq!(desktop.selection, vec![0]);
         let _ = fs::remove_dir_all(&dir);
     }
 

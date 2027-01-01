@@ -146,8 +146,9 @@ Status as of 2026-12-30: all tasks of the phase are closed, including the MPRIS
       positions to `desktop.toml`, drag to the panel — pinning, full
       input surface: selection rubber band (LMB), own desktop
       menus ("Refresh", "Arrange icons", "Open terminal") and icon
-      menus ("Open", "Pin/Unpin on taskbar", "Open location")
-      in the ARGB buffer, hot reload of the directory/config + `SIGUSR1`
+      menus ("Open", "Pin/Unpin on taskbar", "Open location", "Delete from
+      desktop" — moves the `.desktop` file to the XDG trash) in the ARGB
+      buffer, hot reload of the directory/config + `SIGUSR1`
 - [x] `lumen-session`: independent supervision of `lumen-panel`, `lumen-wallpaper`
       and `lumen-desktop` with backoff, logging and common `SIGTERM`/`SIGINT`
 - [x] Battery: UPower via `zbus` (if power is present; `DisplayDevice`, polling every 2 s),
@@ -476,7 +477,8 @@ starts, the resource budget is met, there is a demo and clear troubleshooting.
       позиций в `desktop.toml`, drag на панель — закрепление, полная
       поверхность ввода: резинка выделения (ЛКМ), собственные меню рабочего
       стола («Обновить», «Упорядочить значки», «Открыть терминал») и иконки
-      («Открыть», «Закрепить/Открепить на панели задач», «Открыть расположение»)
+      («Открыть», «Закрепить/Открепить на панели задач», «Открыть расположение»,
+      «Удалить с рабочего стола» — переносит `.desktop`-файл в XDG-корзину)
       в ARGB-буфере, hot reload каталога/конфига + `SIGUSR1`
 - [x] `lumen-session`: независимая супервизия `lumen-panel`, `lumen-wallpaper`
       и `lumen-desktop` с backoff, логированием и общим `SIGTERM`/`SIGINT`
