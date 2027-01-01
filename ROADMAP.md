@@ -146,9 +146,10 @@ Status as of 2026-12-30: all tasks of the phase are closed, including the MPRIS
       positions to `desktop.toml`, drag to the panel — pinning, full
       input surface: selection rubber band (LMB), own desktop
       menus ("Refresh", "Arrange icons", "Open terminal") and icon
-      menus ("Open", "Pin/Unpin on taskbar", "Open location", "Delete from
-      desktop" — moves the `.desktop` file to the XDG trash) in the ARGB
-      buffer, hot reload of the directory/config + `SIGUSR1`
+      menus ("Open", "Pin/Unpin on taskbar", "Open location" — opens the
+      containing folder in the file manager, "Delete from desktop" — moves the
+      `.desktop` file to the XDG trash) in the ARGB buffer, hot reload of the
+      directory/config + `SIGUSR1`
 - [x] `lumen-session`: independent supervision of `lumen-panel`, `lumen-wallpaper`
       and `lumen-desktop` with backoff, logging and common `SIGTERM`/`SIGINT`
 - [x] Battery: UPower via `zbus` (if power is present; `DisplayDevice`, polling every 2 s),
@@ -201,6 +202,11 @@ Shared transitions of the panel, desktop and launcher are disabled via
       its header, inline folder rename, trash bin for removing a folder from the
       layout (the last entry restores automatic tiles), separate
       scrollbar for the tiles zone
+- [x] Right-click context menus for application list rows and tiles:
+      "Open", "Open location", and "Delete tile" (folder tiles offer
+      "Open folder" and "Delete tile"; inside an open folder the action removes
+      the application from the folder); changes are saved in
+      `launcher-tiles.toml` and the last tile restores automatic layout
 - [x] Built-in power menu (sleep, shutdown, reboot,
       log out) closing on Escape and click outside the card, `systemctl` commands
       and error display in the card
@@ -477,9 +483,10 @@ starts, the resource budget is met, there is a demo and clear troubleshooting.
       позиций в `desktop.toml`, drag на панель — закрепление, полная
       поверхность ввода: резинка выделения (ЛКМ), собственные меню рабочего
       стола («Обновить», «Упорядочить значки», «Открыть терминал») и иконки
-      («Открыть», «Закрепить/Открепить на панели задач», «Открыть расположение»,
-      «Удалить с рабочего стола» — переносит `.desktop`-файл в XDG-корзину)
-      в ARGB-буфере, hot reload каталога/конфига + `SIGUSR1`
+      («Открыть», «Закрепить/Открепить на панели задач», «Открыть расположение» —
+      открывает папку в файловом менеджере, «Удалить с рабочего стола» —
+      переносит `.desktop`-файл в XDG-корзину) в ARGB-буфере, hot reload
+      каталога/конфига + `SIGUSR1`
 - [x] `lumen-session`: независимая супервизия `lumen-panel`, `lumen-wallpaper`
       и `lumen-desktop` с backoff, логированием и общим `SIGTERM`/`SIGINT`
 - [x] Батарея: UPower через `zbus` (если есть питание; `DisplayDevice`, опрос раз в 2 с),
@@ -532,6 +539,11 @@ starts, the resource budget is met, there is a demo and clear troubleshooting.
       её шапку, inline-переименование папки, корзина для удаления папки из
       раскладки (последняя запись возвращает автоматические плитки), отдельный
       скроллбар зоны плиток
+- [x] Контекстные меню по правому клику на строках списка приложений и плитках:
+      «Открыть», «Открыть расположение» и «Удалить плитку» (у плитки-папки —
+      «Открыть папку» и «Удалить плитку»; внутри открытой папки пункт удаляет
+      приложение из папки); изменения сохраняются в `launcher-tiles.toml`,
+      последняя плитка возвращает автоматическую раскладку
 - [x] Встроенное меню питания (спящий режим, завершение работы, перезагрузка,
       выход из системы) с закрытием по Escape и клику вне карточки, командами
       `systemctl` и показом ошибки в карточке

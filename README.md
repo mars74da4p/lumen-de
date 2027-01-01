@@ -63,7 +63,8 @@ current configuration or introduced through the starter configs.
   click launches an application, dragging moves icons (and groups) across the
   grid with positions saved in `desktop.toml`, dragging onto the panel pins an
   application in `pinned.toml`, left-drag rubber-band selection is supported,
-  the icon context menu can move a launcher to the trash ("Delete from desktop"),
+  the icon context menu can open the launcher's folder in the file manager
+  ("Open location") or move the launcher to the trash ("Delete from desktop"),
   and the desktop and icon context menus have a light reveal animation.
 - **Launcher** (`lumen-launcher`) — a Windows 10-style Start menu: an
   alphabetical `.desktop` application list, a tile grid (pinned, desktop
@@ -77,8 +78,11 @@ current configuration or introduced through the starter configs.
   outside saves the name while keeping the menu open; Escape cancels), and a
   trash button next to the name deletes the folder from the layout while keeping
   its applications in the catalog (deleting the last saved record restores the
-  automatic tile layout). The list and tiles scroll smoothly with the mouse
-  wheel or a dedicated scrollbar in the right gutter (the last list row is
+  automatic tile layout). Right-click context menus on list rows and tiles offer
+  "Open", "Open location" and tile actions "Delete tile" (folder tiles offer
+  "Open folder" and "Delete tile"; inside an open folder the tile action removes
+  the application from the folder). The list and tiles scroll smoothly with the
+  mouse wheel or a dedicated scrollbar in the right gutter (the last list row is
   fully visible at maximum scroll). The menu opens by smoothly growing its
   layer-surface upward without a black strip. The built-in power menu
   (suspend, power off, reboot, log out) appears smoothly, closes on Escape or a
@@ -116,7 +120,7 @@ and no Electron.
 | `lumen-wallpaper` | ready | wallpaper on each output's `Layer::Background`: PNG/JPEG or colour, fill/fit/stretch, hot reload, `SIGUSR1`, click-through |
 | `lumen-desktop` | ready | `.desktop` icons from the desktop directory on a transparent `Layer::Bottom`: blue hover/selection with fade, double click to launch, grid drag with `desktop.toml`, drag to the panel to pin, rubber-band selection, removing an icon moves its launcher to the trash, own desktop and icon menus with a smooth reveal, hot reload, `SIGUSR1` |
 | `lumen-session` | v0 | supervisor for panel, wallpaper and desktop: logging, independent restart with backoff, SIGTERM/SIGINT |
-| `lumen-launcher` | ready | Windows 10 Start menu (656×639 panel, rail, alphabetical list, tiles with folders, rename, intra-folder reordering, pulling out and folder trash, drag&drop, dedicated scrollbar, smooth scrolling and black-strip-free opening, search, history, power menu, `--dmenu`), transparent backdrop for outside clicks and single-instance socket |
+| `lumen-launcher` | ready | Windows 10 Start menu (656×639 panel, rail, alphabetical list, tiles with folders, right-click context menus for list rows and tiles with removing tiles/folder apps, rename, intra-folder reordering, pulling out and folder trash, drag&drop, dedicated scrollbar, smooth scrolling and black-strip-free opening, search, history, power menu, `--dmenu`), transparent backdrop for outside clicks and single-instance socket |
 | `lumen-notifyd` | stub | Phase 4 |
 | `lumen-osd` | stub | Phase 4 |
 | `lumen-settings` | stub | Phase 6 |
@@ -424,9 +428,10 @@ Lumen рассчитан на установку поверх уже сущес�
   постоянной рамки, голубой hover и выделение с плавным fade, двойной клик
   запускает приложение, перетаскивание перемещает иконки (и группы) по сетке с
   сохранением позиций в `desktop.toml`, перетаскивание на панель закрепляет
-  приложение в `pinned.toml`; резинка выделения по ЛКМ, удаление иконки через
-  контекстное меню («Удалить с рабочего стола» перемещает ярлык в корзину) и
-  собственные контекстные меню рабочего стола и иконок с лёгким появлением;
+  приложение в `pinned.toml`; резинка выделения по ЛКМ, контекстное меню иконки
+  открывает её папку в файловом менеджере («Открыть расположение») и переносит
+  ярлык в корзину («Удалить с рабочего стола»), а собственные контекстные меню
+  рабочего стола и иконок появляются легко;
 - **лаунчер** (`lumen-launcher`) — меню «Пуск» в стиле Windows 10: алфавитный
   список `.desktop`-приложений, сетка плиток (закреплённые, избранные на
   рабочем столе, недавние), папки из плиток, fuzzy-поиск с debounce, иконки,
@@ -439,6 +444,10 @@ Lumen рассчитан на установку поверх уже сущес�
   сохраняют имя, меню остаётся открытым; Escape отменяет правку), а кнопка-корзина
   рядом с названием удаляет папку из раскладки (приложения остаются в каталоге;
   после удаления последней записи возвращается автоматическая раскладка);
+  контекстные меню по правому клику на строках списка и плитках предлагают
+  «Открыть», «Открыть расположение» и для плиток «Удалить плитку» (у плитки-папки —
+  «Открыть папку» и «Удалить плитку»; внутри открытой папки пункт удаляет
+  приложение из папки);
   плитки прокручиваются колесом, отдельным скроллбаром в правом желобе и плавно
   (последняя строка списка полностью видна при максимальной прокрутке), само
   меню при открытии плавно раскрывается снизу ростом layer-surface без чёрной
@@ -475,7 +484,7 @@ Lumen рассчитан на установку поверх уже сущес�
 | `lumen-wallpaper` | готово | обои на `Layer::Background` каждого выхода: PNG/JPEG или цвет, fill/fit/stretch, hot reload, `SIGUSR1`, click-through |
 | `lumen-desktop` | готово | иконки `.desktop` из каталога рабочего стола на прозрачном `Layer::Bottom`: голубой hover/выделение с fade, двойной клик — запуск, drag по сетке с `desktop.toml`, drag на панель — закрепление, резинка выделения, удаление иконки в корзину через меню, собственные меню рабочего стола и иконок с плавным появлением, hot reload, `SIGUSR1` |
 | `lumen-session` | v0 | супервизор панели, обоев и рабочего стола: лог, независимый перезапуск с backoff, SIGTERM/SIGINT |
-| `lumen-launcher` | готово | меню «Пуск» Windows 10 (панель 656×639, рейка, список по алфавиту, плитки с папками, переименованием, перестановкой внутри папки, извлечением и корзиной папки, drag&drop, отдельный скроллбар, плавная прокрутка и открытие без чёрной полосы, поиск, история, меню питания, `--dmenu`), прозрачный backdrop для клика вне и single-instance сокет |
+| `lumen-launcher` | готово | меню «Пуск» Windows 10 (панель 656×639, рейка, список по алфавиту, плитки с папками, контекстные меню строк списка и плиток с удалением плиток/приложений папки, переименованием, перестановкой внутри папки, извлечением и корзиной папки, drag&drop, отдельный скроллбар, плавная прокрутка и открытие без чёрной полосы, поиск, история, меню питания, `--dmenu`), прозрачный backdrop для клика вне и single-instance сокет |
 | `lumen-notifyd` | заглушка | Phase 4 |
 | `lumen-osd` | заглушка | Phase 4 |
 | `lumen-settings` | заглушка | Phase 6 |

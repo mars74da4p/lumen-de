@@ -662,7 +662,7 @@ impl Desktop {
                     .filter(|dir| dir.is_dir())
                     .map(Path::to_path_buf)
                     .unwrap_or_else(|| self.desktop_dir.clone());
-                self.spawn_detached("xdg-open", &[], Some(&dir), "xdg-open");
+                self.spawn_command(location_command(&dir), "xdg-open");
             }
             MenuAction::Delete(index) => self.delete_item(index),
             MenuAction::Refresh => self.reload_items(),
@@ -723,6 +723,10 @@ impl Desktop {
         if let Some(dir) = dir.filter(|dir| dir.is_dir()) {
             command.current_dir(dir);
         }
+        self.spawn_command(command, label);
+    }
+
+    fn spawn_command(&self, mut command: Command, label: &str) {
         match command.spawn() {
             Ok(mut child) => {
                 std::thread::spawn(move || {
@@ -1848,6 +1852,18 @@ fn trash_desktop_file(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Builds the command that opens a folder in the default file manager.
+/// `xdg-open` needs the directory as an argument; setting only the working
+/// directory makes it print usage and exit.
+fn location_command(dir: &Path) -> Command {
+    let mut command = Command::new("xdg-open");
+    command.arg(dir);
+    if dir.is_dir() {
+        command.current_dir(dir);
+    }
+    command
+}
+
 fn load_items(dir: &Path) -> Vec<DesktopItem> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
@@ -2964,6 +2980,22 @@ mod tests {
         assert_eq!(desktop.items.len(), 2);
         assert_eq!(desktop.selection, vec![0]);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_location_passes_directory_to_xdg_open() {
+        let dir = Path::new("/tmp");
+        let command = location_command(dir);
+        assert_eq!(command.get_program(), "xdg-open");
+        let args: Vec<&str> = command
+            .get_args()
+            .map(|arg| arg.to_str().expect("utf-8 argument"))
+            .collect();
+        assert_eq!(args, ["/tmp"]);
+        assert_eq!(
+            command.get_current_dir(),
+            Some(std::path::Path::new("/tmp"))
+        );
     }
 
     #[test]

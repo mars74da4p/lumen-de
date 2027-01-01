@@ -60,7 +60,7 @@
 | `lumen-panel` | bin | 1–2, 5 | Windows 10-style panel: "Start", clock/date, tasks (foreign-toplevel), pinned applications (hot reload of `pinned.toml`), workspaces (ext-workspace), battery/sound/network (UPower, NM, PipeWire), MPRIS "now playing", widget zones, hot reload; later tray | layer-shell on each output, inotify, `SIGUSR1`, `wlr-foreign-toplevel-management`, `ext-workspace-v1`, XDG `.desktop`, `pinned.toml`, SNI, UPower, NM, PipeWire, MPRIS |
 | `lumen-wallpaper` | bin | 2 | wallpaper on `Layer::Background` of each output: PNG/JPEG (fill/fit/stretch) or color, hot reload + `SIGUSR1`, click-through | layer-shell `Background`, Iced, inotify |
 | `lumen-desktop` | bin | 2 | `.desktop` icons from the desktop directory: column grid, blue hover/selection, double-click launches, drag across the grid with `desktop.toml`, drag to the panel pins to `pinned.toml`, rubber-band selection, custom desktop and icon menus, transparent ARGB8888 layer | layer-shell `Bottom`, `wl_shm` ARGB8888, `layershellev`, tiny-skia, resvg/usvg, cosmic-text, serde/toml |
-| `lumen-launcher` | bin | 3 | Windows 10 "Start" menu: `.desktop` catalog, alphabetical list, tiles with folders and trash, drag&drop, inline rename, scrollbar, power menu, fuzzy search, history, launching; `--dmenu`/`--query`/`--check-config` | `Layer::Overlay` + `KeyboardInteractivity::Exclusive`, transparent ARGB8888 backdrop on `Layer::Top` (click outside), single-instance Unix socket in `$XDG_RUNTIME_DIR`, XDG dirs, `.desktop` |
+| `lumen-launcher` | bin | 3 | Windows 10 "Start" menu: `.desktop` catalog, alphabetical list, tiles with folders and trash, right-click context menus for list rows and tiles (including delete tile/folder app), drag&drop, inline rename, scrollbar, power menu, fuzzy search, history, launching; `--dmenu`/`--query`/`--check-config` | `Layer::Overlay` + `KeyboardInteractivity::Exclusive`, transparent ARGB8888 backdrop on `Layer::Top` (click outside), single-instance Unix socket in `$XDG_RUNTIME_DIR`, XDG dirs, `.desktop` |
 | `lumen-notifyd` | bin | 4 | notifications, history, DND | `org.freedesktop.Notifications`, layer-shell overlay |
 | `lumen-osd` | bin | 4 | volume/brightness OSD | layer-shell overlay + D-Bus/CLI triggers |
 | `lumen-settings` | bin | 6 | GUI for labwc/Lumen/theme settings | regular window (XDG shell), reading/writing XDG configs |
@@ -234,7 +234,9 @@ Ctrl+click adds/removes an icon (if the compositor delivers modifiers).
 A right click opens its own menu in the ARGB buffer: for the desktop — "Refresh",
 "Arrange Icons", separator, "Open Terminal"; for an icon — "Open"
 (bold), "Pin to taskbar" / "Unpin from taskbar" (according to
-the `pinned.toml` state), "Open Location", "Delete from desktop". The last
+the `pinned.toml` state), "Open Location", "Delete from desktop". "Open Location"
+launches `xdg-open` with the `.desktop` directory as its argument and working
+directory, so the containing folder opens in the default file manager. The delete
 action moves the `.desktop` file to the XDG trash with `gio trash` (or
 removes it directly if `gio` is missing), drops the icon from the list, its saved
 position and the selection, closes the menu and persists `desktop.toml`.
@@ -416,6 +418,18 @@ tiles occupy 5 columns; scrolling of the tile area is independent of the list: t
 over the tiles, the thumb and a click on the track in the right 8-px gutter (`TILE_GUTTER`),
 the track begins below the folder header.
 
+Right-clicking an application list row or tile opens an in-panel context menu on
+top of a transparent click-catcher in a `Stack`; the menu is clamped to the panel
+bounds, closes on an outside click, Escape or another right click, and is opaque
+without a blur shadow. List rows offer "Open" and "Open location" (which launches
+`xdg-open` with the `.desktop` directory); a single tile adds "Delete tile", a
+folder tile offers "Open folder" and "Delete tile", and inside an open folder the
+tile menu removes that application from the folder. Deletion updates the tile
+records, closes or reindexes the open folder, persists `launcher-tiles.toml`
+through `after_tile_change`, and resets the layout with `TileStore::reset()` when
+the last record is removed. While the context menu is open, a left press outside
+it closes the menu and does not start a tile drag.
+
 Scrolling of the list and tile grid goes through a custom `ScrollClip` widget:
 the content is laid out to the full height and shifted by `-offset`, and
 drawing is clipped to the viewport via `renderer.with_layer` (the built-in
@@ -583,7 +597,7 @@ geometry/colors at rest.
 | `lumen-panel` | bin | 1–2, 5 | панель в стиле Windows 10: «Пуск», часы/дата, задачи (foreign-toplevel), закреплённые приложения (hot reload `pinned.toml`), рабочие столы (ext-workspace), батарея/звук/сеть (UPower, NM, PipeWire), MPRIS «сейчас играет», зоны виджетов, hot reload; позже трей | layer-shell на каждом выходе, inotify, `SIGUSR1`, `wlr-foreign-toplevel-management`, `ext-workspace-v1`, XDG `.desktop`, `pinned.toml`, SNI, UPower, NM, PipeWire, MPRIS |
 | `lumen-wallpaper` | bin | 2 | обои на `Layer::Background` каждого выхода: PNG/JPEG (fill/fit/stretch) или цвет, hot reload + `SIGUSR1`, click-through | layer-shell `Background`, Iced, inotify |
 | `lumen-desktop` | bin | 2 | иконки `.desktop` из каталога рабочего стола: колоночная сетка, голубой hover/выделение, двойной клик — запуск, drag по сетке с `desktop.toml`, drag на панель — закрепление в `pinned.toml`, резинка выделения, собственные меню рабочего стола и иконок, прозрачный ARGB8888-слой | layer-shell `Bottom`, `wl_shm` ARGB8888, `layershellev`, tiny-skia, resvg/usvg, cosmic-text, serde/toml |
-| `lumen-launcher` | bin | 3 | меню «Пуск» Windows 10: каталог `.desktop`, алфавитный список, плитки с папками и корзиной, drag&drop, inline-переименование, скроллбар, меню питания, fuzzy-поиск, история, запуск; `--dmenu`/`--query`/`--check-config` | `Layer::Overlay` + `KeyboardInteractivity::Exclusive`, прозрачный ARGB8888 backdrop на `Layer::Top` (клик вне), single-instance Unix-сокет в `$XDG_RUNTIME_DIR`, XDG dirs, `.desktop` |
+| `lumen-launcher` | bin | 3 | меню «Пуск» Windows 10: каталог `.desktop`, алфавитный список, плитки с папками и корзиной, контекстные меню строк списка и плиток (включая удаление плитки/приложения папки), drag&drop, inline-переименование, скроллбар, меню питания, fuzzy-поиск, история, запуск; `--dmenu`/`--query`/`--check-config` | `Layer::Overlay` + `KeyboardInteractivity::Exclusive`, прозрачный ARGB8888 backdrop на `Layer::Top` (клик вне), single-instance Unix-сокет в `$XDG_RUNTIME_DIR`, XDG dirs, `.desktop` |
 | `lumen-notifyd` | bin | 4 | уведомления, история, DND | `org.freedesktop.Notifications`, layer-shell overlay |
 | `lumen-osd` | bin | 4 | OSD громкость/яркость | layer-shell overlay + D-Bus/CLI триггеры |
 | `lumen-settings` | bin | 6 | GUI настроек labwc/Lumen/темы | обычное окно (XDG shell), чтение/запись XDG-конфигов |
@@ -759,9 +773,11 @@ Ctrl+клик добавляет/убирает иконку (если комп�
 «Упорядочить значки», разделитель, «Открыть терминал»; для иконки — «Открыть»
 (жирным), «Закрепить на панели задач» / «Открепить от панели задач» (по
 состоянию `pinned.toml`), «Открыть расположение», «Удалить с рабочего стола».
-Последний пункт переносит `.desktop`-файл в XDG-корзину через `gio trash`
-(или удаляет его напрямую, если `gio` не установлен), убирает иконку из
-списка, её сохранённую позицию и выделение, закрывает меню и сохраняет
+«Открыть расположение» запускает `xdg-open` с каталогом `.desktop`-файла в
+качестве аргумента и рабочего каталога, поэтому папка открывается в файловом
+менеджере по умолчанию. Удаление переносит `.desktop`-файл в XDG-корзину через
+`gio trash` (или удаляет его напрямую, если `gio` не установлен), убирает иконку
+из списка, её сохранённую позицию и выделение, закрывает меню и сохраняет
 `desktop.toml`. Меню светлое (`#f3f3f3`),
 с рамкой, тенью, hover `#99d1ff` и разделителями; закрывается выбором пункта,
 кликом вне или повторным ПКМ. Позиции иконок хранятся в `desktop.toml` рядом с
@@ -939,6 +955,19 @@ Drag&drop плиток (`DragSource::List`/`DragSource::Tile`/`DragSource::Folde
 плитки занимают 5 колонок; прокрутка зоны плиток независима от списка: колесо
 над плитками, ползунок и клик по треку в правом 8-px желобе (`TILE_GUTTER`),
 трек начинается под шапкой папки.
+
+Правый клик по строке списка приложений или плитке открывает контекстное меню
+внутри панели поверх прозрачного перехватчика кликов в `Stack`; меню
+прижимается к границам панели, закрывается по клику вне, Escape и повторному
+правому клику, непрозрачное и без blur-тени. Строки списка предлагают «Открыть»
+и «Открыть расположение» (запускает `xdg-open` с каталогом `.desktop`); одиночная
+плитка добавляет «Удалить плитку», плитка-папка предлагает «Открыть папку» и
+«Удалить плитку», а внутри открытой папки пункт меню удаляет приложение из
+папки. Удаление обновляет записи плиток, закрывает или переиндексирует открытую
+папку, сохраняет `launcher-tiles.toml` через `after_tile_change` и сбрасывает
+раскладку через `TileStore::reset()`, когда удалена последняя запись. Пока
+контекстное меню открыто, нажатие ЛКМ вне него закрывает меню и не начинает
+перетаскивание плитки.
 
 Прокрутка списка и сетки плиток идёт через собственный виджет `ScrollClip`:
 содержимое раскладывается на полную высоту и сдвигается на `-offset`, а

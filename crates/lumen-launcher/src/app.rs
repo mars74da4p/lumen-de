@@ -150,6 +150,14 @@ const POWER_REVEAL_DURATION: f32 = 0.14;
 const POWER_SLIDE: f32 = 8.0;
 /// Margin between the power flyout and the panel edges when settled.
 const POWER_MARGIN: f32 = 8.0;
+/// Width of the in-launcher context menu.
+const CONTEXT_MENU_WIDTH: f32 = 208.0;
+/// Height of one context menu row.
+const CONTEXT_MENU_ITEM_HEIGHT: f32 = 34.0;
+/// Vertical padding inside the context menu card.
+const CONTEXT_MENU_PADDING: f32 = 4.0;
+/// Minimum gap between the context menu and the panel edges.
+const CONTEXT_MENU_MARGIN: f32 = 4.0;
 
 /// Font used for all launcher text (closest installed match to Segoe UI).
 const UI_FONT: Font = Font::with_name("Inter");
@@ -298,6 +306,50 @@ struct FolderRename {
     value: String,
 }
 
+/// Action chosen from a right-click context menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContextAction {
+    /// Launch a catalog application.
+    OpenApp(usize),
+    /// Open a folder tile in the tile area.
+    OpenFolder(usize),
+    /// Open the application's `.desktop` file location.
+    OpenLocation(usize),
+    /// Remove a tile record from the layout.
+    DeleteTile(usize),
+    /// Remove an application from the open folder.
+    DeleteFolderApp { folder: usize, app_id: String },
+}
+
+/// One row of the in-launcher context menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ContextMenuEntry {
+    label: &'static str,
+    action: ContextAction,
+    danger: bool,
+}
+
+/// Open right-click context menu inside the Start panel.
+#[derive(Debug, Clone)]
+struct ContextMenu {
+    x: f32,
+    y: f32,
+    entries: Vec<ContextMenuEntry>,
+}
+
+impl ContextMenu {
+    fn height(&self) -> f32 {
+        self.entries.len() as f32 * CONTEXT_MENU_ITEM_HEIGHT + CONTEXT_MENU_PADDING * 2.0
+    }
+
+    fn contains(&self, point: Point) -> bool {
+        point.x >= self.x
+            && point.x <= self.x + CONTEXT_MENU_WIDTH
+            && point.y >= self.y
+            && point.y <= self.y + self.height()
+    }
+}
+
 /// Messages handled by the launcher.
 #[to_layer_message]
 #[derive(Debug, Clone)]
@@ -340,8 +392,14 @@ pub enum Message {
     CursorLeft,
     /// The left pointer button was pressed on the launcher surface.
     PointerPressed,
+    /// The right pointer button was pressed on the launcher surface.
+    PointerPressedSecondary,
     /// The left pointer button was released on the launcher surface.
     PointerReleased,
+    /// Close the right-click context menu.
+    CloseContextMenu,
+    /// Run an action chosen in the right-click context menu.
+    ContextAction(ContextAction),
     /// Open a tile folder in the tile area.
     OpenFolder(usize),
     /// Return from the open folder to the main tile grid.
@@ -400,6 +458,8 @@ pub struct Launcher {
     folder_rename: Option<FolderRename>,
     /// Whether the built-in power flyout is open.
     power_menu: bool,
+    /// Right-click context menu for app rows and tiles.
+    context_menu: Option<ContextMenu>,
     /// Progress of the Start menu slide-in (`0.0`..=`1.0`).
     open_reveal: f32,
     /// Set once the surface opens; the slide-in waits for that event so the
@@ -505,6 +565,7 @@ impl Launcher {
             folder_open: None,
             folder_rename: None,
             power_menu: false,
+            context_menu: None,
             open_reveal: if animations { 0.0 } else { 1.0 },
             open_started: false,
             surface_height: if animations {
@@ -557,6 +618,24 @@ impl Launcher {
 
     /// Handles a launcher message.
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        if !matches!(
+            message,
+            Message::Dismiss
+                | Message::CursorMoved(_)
+                | Message::CursorLeft
+                | Message::PointerPressed
+                | Message::PointerReleased
+                | Message::PointerPressedSecondary
+                | Message::CloseContextMenu
+                | Message::ContextAction(_)
+                | Message::AnimationTick(_)
+                | Message::WindowOpened
+                | Message::FocusInput
+                | Message::WindowUnfocused
+                | Message::WindowClosed
+        ) {
+            self.context_menu = None;
+        }
         match message {
             Message::WindowOpened => {
                 self.open_started = true;
@@ -581,7 +660,10 @@ impl Launcher {
             }
             Message::WindowClosed => iced::exit(),
             Message::Dismiss => {
-                if self.power_menu {
+                if self.context_menu.is_some() {
+                    self.context_menu = None;
+                    Task::none()
+                } else if self.power_menu {
                     self.close_power_menu();
                     Task::none()
                 } else if self.folder_rename.is_some() {
@@ -757,6 +839,18 @@ impl Launcher {
                 self.handle_pointer_released();
                 Task::none()
             }
+            Message::PointerPressedSecondary => {
+                self.handle_secondary_pressed();
+                Task::none()
+            }
+            Message::CloseContextMenu => {
+                self.context_menu = None;
+                Task::none()
+            }
+            Message::ContextAction(action) => {
+                self.context_menu = None;
+                self.execute_context_action(action)
+            }
             Message::TogglePowerMenu => {
                 if self.power_menu {
                     self.close_power_menu();
@@ -833,10 +927,22 @@ impl Launcher {
         let Some(index) = self.active_folder() else {
             return;
         };
+        self.remove_tile_record(index);
+    }
+
+    /// Removes a tile record from the grid and persists the new layout.
+    fn remove_tile_record(&mut self, index: usize) {
         if index >= self.tile_records.len() {
             return;
         }
         self.tile_records.remove(index);
+        if let Some(open) = self.folder_open {
+            if open == index {
+                self.close_folder();
+            } else if open > index {
+                self.folder_open = Some(open - 1);
+            }
+        }
         if self.tile_records.is_empty() {
             if let Err(err) = self.tiles.reset() {
                 eprintln!(
@@ -846,10 +952,208 @@ impl Launcher {
             }
             self.close_folder();
             self.rebuild_tiles();
-        } else {
-            self.close_folder();
         }
         self.after_tile_change();
+    }
+
+    /// Removes one application from an open folder. A folder that is left
+    /// with a single application turns back into a regular tile.
+    fn remove_folder_app(&mut self, folder_index: usize, app_id: &str) {
+        let Some(record) = self.tile_records.get(folder_index) else {
+            return;
+        };
+        if !record.is_folder() {
+            return;
+        }
+        let Some(record) = self.tile_records.get_mut(folder_index) else {
+            return;
+        };
+        let before = record.apps.len();
+        record
+            .apps
+            .retain(|known| !known.eq_ignore_ascii_case(app_id));
+        if record.apps.len() == before {
+            return;
+        }
+        if record.apps.len() <= 1 {
+            record.name.clear();
+        }
+        if record.apps.is_empty() {
+            self.remove_tile_record(folder_index);
+            return;
+        }
+        self.after_tile_change();
+    }
+
+    /// Handles a right click: opens a context menu for the list row or tile
+    /// under the pointer, or closes an existing menu elsewhere.
+    fn handle_secondary_pressed(&mut self) {
+        if self.power_menu || self.folder_rename.is_some() {
+            self.context_menu = None;
+            return;
+        }
+        let Some(point) = self.cursor else {
+            self.context_menu = None;
+            return;
+        };
+        if self
+            .context_menu
+            .as_ref()
+            .is_some_and(|menu| menu.contains(point))
+        {
+            return;
+        }
+        let entries = if let Some(row_index) = self.list_row_at(point) {
+            match self.rows.get(row_index).map(|row| row.target) {
+                Some(Target::App(app_index)) => Some(self.list_context_entries(app_index)),
+                _ => None,
+            }
+        } else if let Some(hit) = self.tile_drop_target(point)
+            && let Some(index) = hit.existing
+        {
+            if let Some(folder_index) = self.active_folder() {
+                self.folder_app_context_entries(folder_index, index)
+            } else {
+                self.tile_context_entries(index)
+            }
+        } else {
+            None
+        };
+        if let Some(entries) = entries {
+            self.drag = None;
+            self.scrollbar_drag = None;
+            self.open_context_menu(point, entries);
+        } else {
+            self.context_menu = None;
+        }
+    }
+
+    fn open_context_menu(&mut self, point: Point, entries: Vec<ContextMenuEntry>) {
+        let height = entries.len() as f32 * CONTEXT_MENU_ITEM_HEIGHT + CONTEXT_MENU_PADDING * 2.0;
+        let max_x =
+            (PANEL_WIDTH - CONTEXT_MENU_WIDTH - CONTEXT_MENU_MARGIN).max(CONTEXT_MENU_MARGIN);
+        let max_y = (PANEL_HEIGHT - height - CONTEXT_MENU_MARGIN).max(CONTEXT_MENU_MARGIN);
+        let x = point.x.clamp(CONTEXT_MENU_MARGIN, max_x);
+        let y = point.y.clamp(CONTEXT_MENU_MARGIN, max_y);
+        self.context_menu = Some(ContextMenu { x, y, entries });
+    }
+
+    fn list_context_entries(&self, app_index: usize) -> Vec<ContextMenuEntry> {
+        vec![
+            ContextMenuEntry {
+                label: "Открыть",
+                action: ContextAction::OpenApp(app_index),
+                danger: false,
+            },
+            ContextMenuEntry {
+                label: "Открыть расположение",
+                action: ContextAction::OpenLocation(app_index),
+                danger: false,
+            },
+        ]
+    }
+
+    fn tile_context_entries(&self, record_index: usize) -> Option<Vec<ContextMenuEntry>> {
+        let record = self.tile_records.get(record_index)?;
+        if record.is_folder() {
+            Some(vec![
+                ContextMenuEntry {
+                    label: "Открыть папку",
+                    action: ContextAction::OpenFolder(record_index),
+                    danger: false,
+                },
+                ContextMenuEntry {
+                    label: "Удалить плитку",
+                    action: ContextAction::DeleteTile(record_index),
+                    danger: true,
+                },
+            ])
+        } else {
+            let app_index = record.apps.first().and_then(|id| self.resolve_app(id))?;
+            Some(vec![
+                ContextMenuEntry {
+                    label: "Открыть",
+                    action: ContextAction::OpenApp(app_index),
+                    danger: false,
+                },
+                ContextMenuEntry {
+                    label: "Открыть расположение",
+                    action: ContextAction::OpenLocation(app_index),
+                    danger: false,
+                },
+                ContextMenuEntry {
+                    label: "Удалить плитку",
+                    action: ContextAction::DeleteTile(record_index),
+                    danger: true,
+                },
+            ])
+        }
+    }
+
+    fn folder_app_context_entries(
+        &self,
+        folder: usize,
+        resolved_index: usize,
+    ) -> Option<Vec<ContextMenuEntry>> {
+        let app_index = self.folder_apps().get(resolved_index).copied()?;
+        let app_id = self.catalog.get(app_index)?.entry.id.clone();
+        Some(vec![
+            ContextMenuEntry {
+                label: "Открыть",
+                action: ContextAction::OpenApp(app_index),
+                danger: false,
+            },
+            ContextMenuEntry {
+                label: "Открыть расположение",
+                action: ContextAction::OpenLocation(app_index),
+                danger: false,
+            },
+            ContextMenuEntry {
+                label: "Удалить плитку",
+                action: ContextAction::DeleteFolderApp { folder, app_id },
+                danger: true,
+            },
+        ])
+    }
+
+    fn execute_context_action(&mut self, action: ContextAction) -> Task<Message> {
+        match action {
+            ContextAction::OpenApp(index) => self.launch_app(index),
+            ContextAction::OpenFolder(index) => {
+                if self
+                    .tile_records
+                    .get(index)
+                    .is_some_and(TileRecord::is_folder)
+                {
+                    self.folder_open = Some(index);
+                    self.folder_rename = None;
+                    self.reset_tile_scroll();
+                    self.ensure_icons();
+                }
+                Task::none()
+            }
+            ContextAction::OpenLocation(index) => {
+                let Some(app) = self.catalog.get(index) else {
+                    return Task::none();
+                };
+                let Some(dir) = app.entry.path.parent().filter(|dir| dir.is_dir()) else {
+                    eprintln!(
+                        "[lumen-launcher] no location for {}",
+                        app.entry.path.display()
+                    );
+                    return Task::none();
+                };
+                self.open_path(dir.to_path_buf())
+            }
+            ContextAction::DeleteTile(index) => {
+                self.remove_tile_record(index);
+                Task::none()
+            }
+            ContextAction::DeleteFolderApp { folder, app_id } => {
+                self.remove_folder_app(folder, &app_id);
+                Task::none()
+            }
+        }
     }
 
     fn commit_folder_rename(&mut self) {
@@ -1290,6 +1594,7 @@ impl Launcher {
 
     fn open_power_menu(&mut self) {
         self.power_menu = true;
+        self.context_menu = None;
         self.power_reveal = if self.animations { 0.0 } else { 1.0 };
         self.power_error = None;
         self.animation_tick = None;
@@ -1789,6 +2094,16 @@ impl Launcher {
 
     fn handle_pointer_pressed(&mut self) {
         self.suppress_click = false;
+        if self.context_menu.is_some() {
+            let inside_menu = self
+                .cursor
+                .zip(self.context_menu.as_ref())
+                .is_some_and(|(point, menu)| menu.contains(point));
+            if !inside_menu {
+                self.context_menu = None;
+            }
+            return;
+        }
         if self.power_menu {
             return;
         }
@@ -2263,9 +2578,67 @@ impl Launcher {
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
+        } else if self.context_menu.is_some() {
+            let scrim = mouse_area(container(space()).width(Length::Fill).height(Length::Fill))
+                .on_press(Message::CloseContextMenu);
+            stack(vec![panel, scrim.into(), self.context_menu_overlay()])
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
         } else {
             panel
         }
+    }
+
+    /// Draws the right-click context menu above a transparent click-catcher
+    /// that closes it on outside clicks.
+    fn context_menu_overlay(&self) -> Element<'_, Message> {
+        let Some(menu) = &self.context_menu else {
+            return space().into();
+        };
+        let mut items = column![].width(Length::Fill).spacing(0);
+        for entry in &menu.entries {
+            let color = if entry.danger { danger() } else { Color::WHITE };
+            let content = container(text(entry.label).size(13).font(UI_FONT).color(color))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(Padding {
+                    top: 0.0,
+                    right: 12.0,
+                    bottom: 0.0,
+                    left: 12.0,
+                })
+                .align_y(Alignment::Center);
+            items = items.push(
+                button(content)
+                    .width(Length::Fill)
+                    .height(Length::Fixed(CONTEXT_MENU_ITEM_HEIGHT))
+                    .padding(Padding::ZERO)
+                    .on_press(Message::ContextAction(entry.action.clone()))
+                    .style(context_menu_button_style),
+            );
+        }
+        let card = container(items)
+            .width(Length::Fixed(CONTEXT_MENU_WIDTH))
+            .padding(Padding {
+                top: CONTEXT_MENU_PADDING,
+                right: 0.0,
+                bottom: CONTEXT_MENU_PADDING,
+                left: 0.0,
+            })
+            .style(context_menu_style);
+        let positioned = container(opaque(card))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Start)
+            .align_y(Alignment::Start)
+            .padding(Padding {
+                top: menu.y,
+                right: 0.0,
+                bottom: 0.0,
+                left: menu.x,
+            });
+        positioned.into()
     }
 
     /// Built-in power flyout shown above the taskbar in the bottom-left
@@ -3415,6 +3788,9 @@ fn window_event(
         iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
             Some(Message::PointerPressed)
         }
+        iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+            Some(Message::PointerPressedSecondary)
+        }
         iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
             Some(Message::PointerReleased)
         }
@@ -3752,6 +4128,41 @@ fn power_flyout_style(_theme: &Theme) -> container::Style {
     }
 }
 
+fn context_menu_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(Color::from_rgb8(0x2b, 0x2b, 0x2b))),
+        text_color: Some(Color::WHITE),
+        border: Border {
+            color: Color::from_rgb8(0x4a, 0x4a, 0x4a),
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        // No blurred shadow: iced_tiny_skia blends shadows without clipping
+        // to the damaged region, darkening the popup on every redraw.
+        shadow: Shadow::default(),
+        ..container::Style::default()
+    }
+}
+
+fn context_menu_button_style(_theme: &Theme, status: button::Status) -> button::Style {
+    let background = match status {
+        button::Status::Hovered => Some(Background::Color(Color::from_rgb8(0x3a, 0x3a, 0x3a))),
+        button::Status::Pressed => Some(Background::Color(Color::from_rgb8(0x47, 0x47, 0x47))),
+        button::Status::Active | button::Status::Disabled => None,
+    };
+    button::Style {
+        background,
+        text_color: Color::WHITE,
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 2.0.into(),
+        },
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
 fn power_button_style(_theme: &Theme, status: button::Status) -> button::Style {
     let background = match status {
         button::Status::Hovered => Some(Background::Color(Color::from_rgb8(0x3a, 0x3a, 0x3a))),
@@ -3916,6 +4327,7 @@ mod tests {
             folder_open: None,
             folder_rename: None,
             power_menu: false,
+            context_menu: None,
             open_reveal: 1.0,
             open_started: true,
             surface_height: PANEL_HEIGHT as u32,
@@ -4060,6 +4472,7 @@ mod tests {
             folder_open: None,
             folder_rename: None,
             power_menu: false,
+            context_menu: None,
             open_reveal: 1.0,
             open_started: true,
             surface_height: PANEL_HEIGHT as u32,
@@ -4999,6 +5412,163 @@ mod tests {
         let _ = state.update(Message::PointerPressed);
         assert!(state.folder_rename.is_none());
         assert_eq!(state.tile_records[0].name, "Игры");
+
+        let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
+        let _ = std::fs::remove_dir_all(state.tiles.path().parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn right_click_list_app_opens_context_menu_and_escape_closes_it() {
+        let mut state = state_with(catalog_n(3), &[], "", "context-list");
+        let (entries, _) = state.list_layout();
+        let row = entries
+            .into_iter()
+            .find_map(|entry| match entry {
+                ListEntry::Row {
+                    index: 0,
+                    top,
+                    height,
+                    ..
+                } => Some((top, height)),
+                _ => None,
+            })
+            .expect("first list row");
+        let point = Point::new(RAIL_WIDTH + 80.0, SEARCH_AREA_HEIGHT + row.0 + row.1 / 2.0);
+        let _ = state.update(Message::CursorMoved(point));
+        let _ = state.update(Message::PointerPressedSecondary);
+        let menu = state.context_menu.as_ref().expect("list context menu");
+        let labels: Vec<&str> = menu.entries.iter().map(|entry| entry.label).collect();
+        assert_eq!(labels, ["Открыть", "Открыть расположение"]);
+        assert_eq!(menu.entries[0].action, ContextAction::OpenApp(0));
+        assert_eq!(menu.entries[1].action, ContextAction::OpenLocation(0));
+        assert!(menu.x >= CONTEXT_MENU_MARGIN);
+        assert!(menu.y >= CONTEXT_MENU_MARGIN);
+
+        // Escape closes the menu itself and leaves the launcher open.
+        let _ = state.update(Message::Dismiss);
+        assert!(state.context_menu.is_none());
+        assert!(state.folder_open.is_none());
+
+        // A right click on empty rail space does not open a menu.
+        let _ = state.update(Message::CursorMoved(Point::new(RAIL_WIDTH - 4.0, 300.0)));
+        let _ = state.update(Message::PointerPressedSecondary);
+        assert!(state.context_menu.is_none());
+        let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
+        let _ = std::fs::remove_dir_all(state.tiles.path().parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn right_click_tile_offers_delete_and_removes_tile_from_layout() {
+        let mut state = state_with(catalog_n(4), &[], "", "context-tile");
+        let point = tile_center(&state, 1);
+        let _ = state.update(Message::CursorMoved(point));
+        let _ = state.update(Message::PointerPressedSecondary);
+        let menu = state.context_menu.as_ref().expect("tile context menu");
+        let labels: Vec<&str> = menu.entries.iter().map(|entry| entry.label).collect();
+        assert_eq!(
+            labels,
+            ["Открыть", "Открыть расположение", "Удалить плитку"]
+        );
+        let delete = menu
+            .entries
+            .iter()
+            .find(|entry| entry.label == "Удалить плитку")
+            .expect("delete tile action");
+        assert!(delete.danger);
+        assert_eq!(delete.action, ContextAction::DeleteTile(1));
+
+        let _ = state.update(Message::ContextAction(delete.action.clone()));
+        assert!(state.context_menu.is_none());
+        assert_eq!(state.tile_records.len(), 3);
+        assert!(
+            state
+                .tile_records
+                .iter()
+                .all(|record| record.apps != ["app-01"])
+        );
+        let saved = TileStore::load(state.tiles.path().to_path_buf());
+        let records = saved.records().expect("saved tile layout");
+        assert_eq!(records.len(), 3);
+        assert!(records.iter().all(|record| record.apps != ["app-01"]));
+
+        let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
+        let _ = std::fs::remove_dir_all(state.tiles.path().parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn right_click_folder_tile_offers_open_and_delete() {
+        let mut state = state_with(catalog_n(4), &[], "", "context-folder-tile");
+        state.tile_records = vec![
+            TileRecord {
+                apps: vec!["app-00".to_string(), "app-01".to_string()],
+                name: "Работа".to_string(),
+            },
+            TileRecord {
+                apps: vec!["app-02".to_string()],
+                name: String::new(),
+            },
+        ];
+        let point = tile_center(&state, 0);
+        let _ = state.update(Message::CursorMoved(point));
+        let _ = state.update(Message::PointerPressedSecondary);
+        let menu = state.context_menu.as_ref().expect("folder context menu");
+        let labels: Vec<&str> = menu.entries.iter().map(|entry| entry.label).collect();
+        assert_eq!(labels, ["Открыть папку", "Удалить плитку"]);
+        assert_eq!(menu.entries[0].action, ContextAction::OpenFolder(0));
+
+        let _ = state.update(Message::ContextAction(ContextAction::DeleteTile(0)));
+        assert_eq!(state.tile_records.len(), 1);
+        assert_eq!(state.tile_records[0].apps, ["app-02"]);
+
+        let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
+        let _ = std::fs::remove_dir_all(state.tiles.path().parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn right_click_folder_app_offers_delete_and_collapses_folder() {
+        let mut state = state_with(catalog_n(3), &[], "", "context-folder-app");
+        state.tile_records = vec![TileRecord {
+            apps: vec![
+                "app-00".to_string(),
+                "app-01".to_string(),
+                "app-02".to_string(),
+            ],
+            name: "Работа".to_string(),
+        }];
+        state.folder_open = Some(0);
+        let point = tile_center(&state, 0);
+        let _ = state.update(Message::CursorMoved(point));
+        let _ = state.update(Message::PointerPressedSecondary);
+        let menu = state
+            .context_menu
+            .as_ref()
+            .expect("folder app context menu");
+        let delete = menu
+            .entries
+            .iter()
+            .find(|entry| entry.label == "Удалить плитку")
+            .expect("delete folder app action");
+        assert_eq!(
+            delete.action,
+            ContextAction::DeleteFolderApp {
+                folder: 0,
+                app_id: "app-00".to_string()
+            }
+        );
+
+        let _ = state.update(Message::ContextAction(delete.action.clone()));
+        assert_eq!(state.tile_records[0].apps, ["app-01", "app-02"]);
+        assert_eq!(state.folder_open, Some(0));
+
+        let _ = state.update(Message::ContextAction(ContextAction::DeleteFolderApp {
+            folder: 0,
+            app_id: "app-01".to_string(),
+        }));
+        assert_eq!(state.tile_records.len(), 1);
+        assert_eq!(state.tile_records[0].apps, ["app-02"]);
+        assert!(!state.tile_records[0].is_folder());
+        assert!(state.tile_records[0].name.is_empty());
+        assert_eq!(state.folder_open, None);
 
         let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
         let _ = std::fs::remove_dir_all(state.tiles.path().parent().expect("temp dir"));

@@ -13,7 +13,7 @@ Last updated: 2027-01-01.
 | Phase 1 — Panel POC | complete: POC, multi-output, fractional scale, 30-minute soak passed |
 | Phase 2 — Window ops | complete: tasks, pinned apps, workspaces, battery, sound, network, MPRIS "now playing", widget zones, wallpaper and desktop ready |
 | Phase 3 — Launcher | complete: Windows 10 "Start" menu, `.desktop` catalog, fuzzy search, history, tiles with folders and trash, drag&drop, renaming, scrollbar, power menu, opening without a black bar, backdrop and single-instance |
-| Workspace | 12 crates build, 164 tests pass |
+| Workspace | 12 crates build, 169 tests pass |
 | CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), green (run `53179468177` on `4b5d51e`, rerun attempt 2) |
 | Public repository | https://github.com/mars74da4p/lumen-de |
 
@@ -21,8 +21,8 @@ Last updated: 2027-01-01.
 
 - `cargo fmt --all -- --check` — no issues.
 - `cargo clippy --workspace --all-targets -- -D warnings` — no warnings.
-- `cargo test --workspace` — 164 tests: `lumen-apps` (16), `lumen-common` (7),
-  `lumen-config` (9), `lumen-desktop` (20), `lumen-launcher` (60),
+- `cargo test --workspace` — 169 tests: `lumen-apps` (16), `lumen-common` (7),
+  `lumen-config` (9), `lumen-desktop` (21), `lumen-launcher` (64),
   `lumen-panel` (36), `lumen-session` (9), `lumen-wallpaper` (7).
 - `cargo build --release --workspace` — builds; release binaries:
   `lumen-panel` ≈ 6.9 MiB, `lumen-wallpaper` ≈ 5.9 MiB, `lumen-desktop` ≈ 5.3 MiB
@@ -99,10 +99,12 @@ Last updated: 2027-01-01.
   the catalog and config + `SIGUSR1`; verified in a live labwc session (9 icons,
   dragging `btop++` onto the panel → `btop` appeared in the panel, moving icons,
   rubber-band selection, menu and unpin/hot reload). The icon context menu also
-  offers "Delete from desktop": it moves the `.desktop` file to the XDG trash
-  with `gio trash` (or removes it directly if `gio` is unavailable), drops the
-  icon, its saved position and selection, closes the menu and persists
-  `desktop.toml`; verified in nested headless labwc.
+  offers "Open location", which runs `xdg-open` with the `.desktop` directory
+  as its argument (and working directory), and "Delete from desktop": it moves
+  the `.desktop` file to the XDG trash with `gio trash` (or removes it directly
+  if `gio` is unavailable), drops the icon, its saved position and selection,
+  closes the menu and persists `desktop.toml`; both verified in nested headless
+  labwc.
 - Launcher scrolling: the app list and tile grid are rendered via a
   custom `ScrollClip` widget with real viewport clipping
   (`renderer.with_layer`), so the last list item at maximum scroll is fully
@@ -123,6 +125,16 @@ Last updated: 2027-01-01.
   resets `launcher-tiles.toml` and returns to automatic tiles.
   The `[ui] animations = false` switch disables launcher, panel and
   desktop animations instantly, including on hot reload.
+- Launcher context menus: right-clicking an application list row or tile opens
+  an in-panel menu over a transparent click-catcher (`Stack`): list rows offer
+  "Open" and "Open location" (launching `xdg-open` with the `.desktop`
+  directory), single tiles add "Delete tile", folder tiles offer "Open folder"
+  and "Delete tile", and inside an open folder the tile menu removes that
+  application from the folder. The menu closes on an outside click, Escape or
+  another right click; removal persists `launcher-tiles.toml`, closes or
+  reindexes the open folder, and the last record restores automatic tiles.
+  Verified in nested headless labwc with isolated XDG (tile and list menus,
+  deleting a tile, removing a folder app).
 - Launcher power menu: "Sleep", "Shut down" and "Restart"
   are executed via `systemctl --no-block --no-ask-password suspend|poweroff|reboot`
   (`loginctl` lacks these verbs), "Sign out" — `labwc --exit`. The command
@@ -1180,6 +1192,40 @@ Phase 3 measurements (2026-12-31, release):
 - **Commit:** `4b5d51e` (`feat(desktop): add remove-from-desktop context action`);
   CI run `53179468177` — success (attempt 2).
 
+### 2027-01-01 — launcher context menus and desktop open-location fix
+
+- **Desktop open location.** "Open location" previously called `xdg-open`
+  without arguments, so it only printed usage. `location_command()` now passes
+  the `.desktop` directory as the `xdg-open` argument (and working directory),
+  so the file manager opens the containing folder. Test:
+  `open_location_passes_directory_to_xdg_open`.
+- **Launcher context menus.** Right-clicking an application list row or tile
+  opens a positioned in-panel menu (`ContextMenu` + `ContextAction`) rendered
+  in a `Stack` above a transparent click-catcher; the menu closes on an outside
+  click, Escape, another right click, scrolling, search changes, folder changes
+  and opening the power menu. List rows offer "Open" and "Open location"
+  (`xdg-open` with the `.desktop` directory); a single tile adds "Delete tile";
+  a folder tile offers "Open folder" and "Delete tile"; inside an open folder
+  the menu removes that application from the folder. Deletion removes the tile
+  record or folder app, updates/closes `folder_open`, resets
+  `launcher-tiles.toml` after the last record and persists changes via
+  `after_tile_change`. Tests:
+  `right_click_list_app_opens_context_menu_and_escape_closes_it`,
+  `right_click_tile_offers_delete_and_removes_tile_from_layout`,
+  `right_click_folder_tile_offers_open_and_delete`,
+  `right_click_folder_app_offers_delete_and_collapses_folder`.
+- **Verification.** `./scripts/check.sh` is green (fmt, clippy `-D warnings`,
+  169 tests: apps 16, common 7, config 9, desktop 21, launcher 64, panel 36,
+  session 9, wallpaper 7). In nested headless labwc with isolated XDG and a fake
+  `xdg-open`, clicking desktop "Open location" logged the Desktop directory as
+  the argument; the launcher list menu opened and "Open location" passed the
+  applications directory; the tile context menu showed "Delete tile" and removed
+  `alpha` from `launcher-tiles.toml`. The nested test labwc was stopped.
+- **Live session.** Release binaries were rebuilt; the fresh
+  `lumen-launcher` was installed to `~/.local/bin/lumen-launcher` and
+  `lumen-session` was restarted (new session 144201, panel 144203, wallpaper
+  144204, desktop 144205) without touching `labwc` 2245 or `qterminal` 118236.
+
 ## How to Continue
 
 1. Read `README.md`, `ROADMAP.md`, `docs/ARCHITECTURE.md`, and this file.
@@ -1208,7 +1254,7 @@ Phase 3 measurements (2026-12-31, release):
 | Phase 1 — Panel POC | завершена: POC, multi-output, fractional scale, 30-мин soak пройден |
 | Phase 2 — Window ops | завершена: задачи, закреплённые приложения, столы, батарея, звук, сеть, MPRIS «сейчас играет», зоны виджетов, обои и рабочий стол готовы |
 | Phase 3 — Launcher | завершена: меню «Пуск» Windows 10, `.desktop`-каталог, fuzzy-поиск, история, плитки с папками и корзиной, drag&drop, переименование, скроллбар, меню питания, открытие без чёрной полосы, backdrop и single-instance |
-| Workspace | 12 крейтов собираются, 164 теста проходит |
+| Workspace | 12 крейтов собираются, 169 тестов проходит |
 | CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), зелёный (run `53179468177` на `4b5d51e`, rerun attempt 2) |
 | Публичный репозиторий | https://github.com/mars74da4p/lumen-de |
 
@@ -1216,8 +1262,8 @@ Phase 3 measurements (2026-12-31, release):
 
 - `cargo fmt --all -- --check` — без замечаний.
 - `cargo clippy --workspace --all-targets -- -D warnings` — без предупреждений.
-- `cargo test --workspace` — 164 теста: `lumen-apps` (16), `lumen-common` (7),
-  `lumen-config` (9), `lumen-desktop` (20), `lumen-launcher` (60),
+- `cargo test --workspace` — 169 тестов: `lumen-apps` (16), `lumen-common` (7),
+  `lumen-config` (9), `lumen-desktop` (21), `lumen-launcher` (64),
   `lumen-panel` (36), `lumen-session` (9), `lumen-wallpaper` (7).
 - `cargo build --release --workspace` — собирается; release-бинарники:
   `lumen-panel` ≈ 6.9 МиБ, `lumen-wallpaper` ≈ 5.9 МиБ, `lumen-desktop` ≈ 5.3 МиБ
@@ -1294,10 +1340,12 @@ Phase 3 measurements (2026-12-31, release):
   каталога и конфига + `SIGUSR1`; проверено в живой сессии labwc (9 иконок,
   drag `btop++` на панель → `btop` появился в панели, перемещение иконок,
   резинка выделения, меню и открепление/hot reload). В меню иконки также есть
-  пункт «Удалить с рабочего стола»: он переносит `.desktop`-файл в XDG-корзину
-  через `gio trash` (или удаляет напрямую, если `gio` недоступна), убирает
-  иконку, её позицию и выделение, закрывает меню и сохраняет `desktop.toml`;
-  проверено во вложенном headless labwc.
+  пункт «Открыть расположение», который запускает `xdg-open` с каталогом
+  `.desktop`-файла в качестве аргумента (и рабочего каталога), и «Удалить с
+  рабочего стола»: он переносит `.desktop`-файл в XDG-корзину через `gio trash`
+  (или удаляет напрямую, если `gio` недоступна), убирает иконку, её позицию и
+  выделение, закрывает меню и сохраняет `desktop.toml`; оба проверены во
+  вложенном headless labwc.
 - Прокрутка лаунчера: список приложений и сетка плиток рисуются через
   собственный виджет `ScrollClip` с настоящей обрезкой по вьюпорту
   (`renderer.with_layer`), поэтому последний элемент списка при максимальной
@@ -1318,6 +1366,17 @@ Phase 3 measurements (2026-12-31, release):
   сбрасывает `launcher-tiles.toml` и возвращает автоматические плитки.
   Переключатель `[ui] animations = false` отключает анимации лаунчера, панели и
   рабочего стола мгновенно, в том числе при hot reload.
+- Контекстные меню лаунчера: правый клик по строке списка приложений или плитке
+  открывает меню внутри панели поверх прозрачного перехватчика кликов (`Stack`):
+  строки списка предлагают «Открыть» и «Открыть расположение» (запускает
+  `xdg-open` с каталогом `.desktop`), одиночные плитки добавляют «Удалить
+  плитку», плитки-папки предлагают «Открыть папку» и «Удалить плитку», а внутри
+  открытой папки пункт меню удаляет приложение из папки. Меню закрывается по
+  клику вне, Escape и повторному правому клику; удаление сохраняет
+  `launcher-tiles.toml`, закрывает или переиндексирует открытую папку, а
+  последняя запись возвращает автоматические плитки. Проверено во вложенном
+  headless labwc с изолированными XDG (меню плитки и строки списка, удаление
+  плитки, удаление приложения папки).
 - Меню питания лаунчера: «Спящий режим», «Завершение работы» и «Перезагрузка»
   выполняются через `systemctl --no-block --no-ask-password suspend|poweroff|reboot`
   (у `loginctl` нет этих глаголов), «Выход из системы» — `labwc --exit`. Команда
@@ -2378,6 +2437,41 @@ release `lumen-panel` ≈ 6.8 МиБ; тесты — 88.
   `HANDOFF.local.md`.
 - **Коммит:** `4b5d51e` (`feat(desktop): add remove-from-desktop context action`);
   CI run `53179468177` — success (attempt 2).
+
+### 2027-01-01 — контекстные меню лаунчера и исправление «Открыть расположение» на рабочем столе
+
+- **Открытие расположения на рабочем столе.** Пункт «Открыть расположение»
+  раньше вызывал `xdg-open` без аргументов, поэтому печатал только справку.
+  Теперь `location_command()` передаёт каталог `.desktop`-файла аргументом
+  `xdg-open` (и рабочим каталогом), и файловый менеджер открывает нужную
+  папку. Тест: `open_location_passes_directory_to_xdg_open`.
+- **Контекстные меню лаунчера.** Правый клик по строке списка приложений или
+  плитке открывает позиционированное меню внутри панели (`ContextMenu` +
+  `ContextAction`) в `Stack` поверх прозрачного перехватчика кликов; меню
+  закрывается по клику вне, Escape, повторному правому клику, прокрутке, смене
+  поиска, открытию папки и меню питания. Строки списка предлагают «Открыть» и
+  «Открыть расположение» (`xdg-open` с каталогом `.desktop`); одиночная плитка
+  добавляет «Удалить плитку»; плитка-папка предлагает «Открыть папку» и
+  «Удалить плитку»; внутри открытой папки меню удаляет это приложение из папки.
+  Удаление убирает запись плитки или приложение папки, обновляет/закрывает
+  `folder_open`, сбрасывает `launcher-tiles.toml` после последней записи и
+  сохраняет изменения через `after_tile_change`. Тесты:
+  `right_click_list_app_opens_context_menu_and_escape_closes_it`,
+  `right_click_tile_offers_delete_and_removes_tile_from_layout`,
+  `right_click_folder_tile_offers_open_and_delete`,
+  `right_click_folder_app_offers_delete_and_collapses_folder`.
+- **Проверка.** `./scripts/check.sh` зелёный (fmt, clippy `-D warnings`, 169
+  тестов: apps 16, common 7, config 9, desktop 21, launcher 64, panel 36,
+  session 9, wallpaper 7). Во вложенном headless labwc с изолированными XDG и
+  подменённым `xdg-open` клик по «Открыть расположение» на рабочем столе
+  записал в лог каталог Desktop как аргумент; меню строки списка лаунчера
+  открылось, «Открыть расположение» передал каталог applications; контекстное
+  меню плитки показало «Удалить плитку» и убрало `alpha` из
+  `launcher-tiles.toml`. Вложенный тестовый labwc остановлен.
+- **Живая сессия.** Release-бинарники пересобраны; свежий `lumen-launcher`
+  установлен в `~/.local/bin/lumen-launcher`, а `lumen-session` перезапущен
+  (новые session 144201, panel 144203, wallpaper 144204, desktop 144205) без
+  остановки `labwc` 2245 и `qterminal` 118236.
 
 ## Как продолжать работу
 
