@@ -49,15 +49,15 @@
 
 | Крейт / бинарник | Тип | Фаза | Ответственность | Внешние интерфейсы |
 |---|---|---|---|---|
-| `lumen-common` | lib | 0 | XDG-пути (`LumenPaths`), константы, общие типы конфигов/IPC (позже) | — |
-| `lumen-config` | lib | 1–2 | схема и загрузка `config.toml` (serde + toml, лимит 256 КиБ, ошибки без паник), включая `[wallpaper]` | — |
+| `lumen-common` | lib | 0 | XDG-пути (`LumenPaths`), константы, `motion` (`Fade`, `ease_out_cubic`, `FRAME_INTERVAL`), общие типы конфигов/IPC (позже) | — |
+| `lumen-config` | lib | 1–2 | схема и загрузка `config.toml` (serde + toml, лимит 256 КиБ, ошибки без паник), включая `[ui]` и `[wallpaper]` | — |
 | `lumen-apps` | lib | 2 | общий код приложений: `.desktop` (парсинг, запуск, `XDG_DESKTOP_DIR`), иконки тем, `PinnedStore` (`pinned.toml`) | XDG dirs, тема иконок |
 | `lumen-ctl` | bin | 0 | диагностика (`doctor`), `version`, позже `status/reload` | CLI |
 | `lumen-session` | bin | 1–2, 6 | запуск компонентов (панель, обои, иконки рабочего стола), независимый restart с backoff, env, логи, позже D-Bus activation | Wayland env, D-Bus |
 | `lumen-panel` | bin | 1–2, 5 | панель в стиле Windows 10: «Пуск», часы/дата, задачи (foreign-toplevel), закреплённые приложения (hot reload `pinned.toml`), рабочие столы (ext-workspace), батарея/звук/сеть (UPower, NM, PipeWire), MPRIS «сейчас играет», зоны виджетов, hot reload; позже трей | layer-shell на каждом выходе, inotify, `SIGUSR1`, `wlr-foreign-toplevel-management`, `ext-workspace-v1`, XDG `.desktop`, `pinned.toml`, SNI, UPower, NM, PipeWire, MPRIS |
 | `lumen-wallpaper` | bin | 2 | обои на `Layer::Background` каждого выхода: PNG/JPEG (fill/fit/stretch) или цвет, hot reload + `SIGUSR1`, click-through | layer-shell `Background`, Iced, inotify |
 | `lumen-desktop` | bin | 2 | иконки `.desktop` из каталога рабочего стола: колоночная сетка, голубой hover/выделение, двойной клик — запуск, drag по сетке с `desktop.toml`, drag на панель — закрепление в `pinned.toml`, резинка выделения, собственные меню рабочего стола и иконок, прозрачный ARGB8888-слой | layer-shell `Bottom`, `wl_shm` ARGB8888, `layershellev`, tiny-skia, resvg/usvg, cosmic-text, serde/toml |
-| `lumen-launcher` | bin | 3 | меню «Пуск» Windows 10: каталог `.desktop`, алфавитный список, плитки с папками, drag&drop, inline-переименование, скроллбар, меню питания, fuzzy-поиск, история, запуск; `--dmenu`/`--query`/`--check-config` | `Layer::Overlay` + `KeyboardInteractivity::Exclusive`, прозрачный ARGB8888 backdrop на `Layer::Top` (клик вне), single-instance Unix-сокет в `$XDG_RUNTIME_DIR`, XDG dirs, `.desktop` |
+| `lumen-launcher` | bin | 3 | меню «Пуск» Windows 10: каталог `.desktop`, алфавитный список, плитки с папками и корзиной, drag&drop, inline-переименование, скроллбар, меню питания, fuzzy-поиск, история, запуск; `--dmenu`/`--query`/`--check-config` | `Layer::Overlay` + `KeyboardInteractivity::Exclusive`, прозрачный ARGB8888 backdrop на `Layer::Top` (клик вне), single-instance Unix-сокет в `$XDG_RUNTIME_DIR`, XDG dirs, `.desktop` |
 | `lumen-notifyd` | bin | 4 | уведомления, история, DND | `org.freedesktop.Notifications`, layer-shell overlay |
 | `lumen-osd` | bin | 4 | OSD громкость/яркость | layer-shell overlay + D-Bus/CLI триггеры |
 | `lumen-settings` | bin | 6 | GUI настроек labwc/Lumen/темы | обычное окно (XDG shell), чтение/запись XDG-конфигов |
@@ -147,6 +147,7 @@
 | Обои | секция `[wallpaper]` в `config.toml` (`image`, `color`, `mode`) | `lumen-wallpaper` |
 | Закреплённые приложения | `pinned.toml` рядом с активным `config.toml` | `lumen-panel`, `lumen-desktop` (`lumen-apps`) |
 | Позиции иконок рабочего стола | `desktop.toml` рядом с активным `config.toml` | `lumen-desktop` |
+| Раскладка плиток лаунчера | `launcher-tiles.toml` рядом с активным `config.toml` | `lumen-launcher` |
 | Каталог рабочего стола | `XDG_DESKTOP_DIR` из `user-dirs.dirs` (fallback `~/Desktop`) | `lumen-desktop` (`lumen-apps`) |
 | Иконки | системная тема иконок (XDG icon theme) | freedesktop |
 
@@ -179,6 +180,9 @@
   от каталога конфига; пустая строка — только цвет), `color` (`#rrggbb`, по умолчанию
   `#1e1e2e`), `mode` (`fill`/`fit`/`stretch`). При ошибке загрузки изображения
   сервис рисует цвет и пишет ошибку в лог.
+- `[ui]`: `animations` (по умолчанию `true`) — плавные переходы панели, рабочего
+  стола и лаунчера; `false` мгновенно переключает состояния и не запускает тикеры.
+  Значение применяется при старте и hot reload.
 
 ### Порядок старта сессии
 
@@ -386,9 +390,12 @@ anchor bottom+left, `KeyboardInteractivity::Exclusive`. Каталог `.desktop
 Escape сначала закрывает папку. В шапке открытой папки название — кнопка:
 клик превращает его в `text_input` с текущим `record.name`, Enter или клик вне
 поля сохраняют обрезанное имя (пустое возвращает заглушку «Папка»), Escape
-отменяет правку. Пока открыта папка или активно её переименование, Enter не
-запускает выбранную строку списка, поэтому меню остаётся открытым после
-подтверждения имени.
+отменяет правку. Сразу после названия находится кнопка-корзина: она удаляет
+открытую папку из `tile_records` (приложения остаются в каталоге), закрывает
+папку и сохраняет раскладку; если удалена последняя запись, `TileStore::reset()`
+удаляет `launcher-tiles.toml` и возвращает автоматическую раскладку. Пока открыта
+папка или активно её переименование, Enter не запускает выбранную строку списка,
+поэтому меню остаётся открытым после подтверждения имени.
 
 Drag&drop плиток (`DragSource::List`/`DragSource::Tile`/`DragSource::FolderApp`,
 порог 6 px): из списка на плитку или в открытую папку — добавление приложения
@@ -408,22 +415,31 @@ Drag&drop плиток (`DragSource::List`/`DragSource::Tile`/`DragSource::Folde
 отрисовка обрезается по вьюпорту через `renderer.with_layer` (встроенный
 `container::clip(true)` в Iced не обрезает отрисовку, из-за чего последняя
 строка уходила под панель). Сетка использует `TileWindow` с дробным смещением,
-поэтому плитки движутся попиксельно. Колесо и клавиатура меняют целевую
-позицию (`list_scroll_target`/`tile_scroll_target`), а кадры `AnimationTick`
-(16 мс) экспоненциально подводят текущую позицию (`approach`,
-`SCROLL_STIFFNESS = 18`, порог 0.35 px); ползунок и клик по треку скроллбара
-тоже плавно подводят цель. При открытии всё меню выезжает снизу из-за панели
-задач: `open_reveal` (0→1 за 180 мс, `ease_out_cubic`) сдвигает панель на 24 px
-вниз через `ScrollClip` с отрицательным смещением. Анимация стартует только
-после `WindowOpened`, а `AnimationTick` считает `dt` по времени обработки,
-чтобы накопившиеся за время подвисания тики не перематывали её разом.
-Подписка на кадры условная (`animation_running()`): в покое таймер не работает,
-idle CPU остаётся нулевым.
+поэтому плитки движутся попиксельно; иконки рейки кэшируются через
+`canvas::Cache`, скроллбар и рамка рисуются квадами. Колесо присылает раздельные
+`WheelPixels`/`WheelLines`: непрерывные pixel-дельты применяются сразу,
+line-щелчок переводится в `lines * WHEEL_LINE_PIXELS` с дедупликацией парного
+pixel-события (окно 15 мс) и хвостовых повторов. На время движения `ScrollClip`
+слегка меняет ширину слоя на `0.001 * offset.abs().fract()`, чтобы Iced
+объединял damage в один прямоугольник вьюпорта, а не в десятки фрагментов.
+Колесо и клавиатура меняют целевую позицию (`list_scroll_target`/
+`tile_scroll_target`), а кадры `AnimationTick` (16 мс) экспоненциально подводят
+текущую позицию (`approach`, `SCROLL_STIFFNESS = 18`, порог 0.35 px); ползунок и
+клик по треку скроллбара тоже плавно подводят цель.
+При открытии layer-surface стартует высотой `PANEL_START_HEIGHT` (615 px) и
+растёт до `PANEL_HEIGHT` (639 px) через `Message::SizeChange` за 180 мс
+(`open_surface_height`, `ease_out_cubic`). Содержимое сохраняет полную высоту
+`PANEL_HEIGHT` в `ScrollClip` с нулевым смещением, поэтому нижне-привязанная
+поверхность раскрывает меню снизу вверх без чёрной полосы; при
+`[ui] animations = false` высота сразу полная. Анимация стартует после
+`WindowOpened`, а `AnimationTick` считает `dt` по времени обработки, чтобы
+накопившиеся за время подвисания тики не перематывали её разом. Подписка на
+кадры условная (`animation_running()`): в покое таймер не работает.
 На том же тике анимируется появление меню питания (слайд 8 px и fade,
-`ease_out_cubic`, 140 мс). Константы плавности и анимаций (`SCROLL_STIFFNESS`,
+`ease_out_cubic`, 140 мс). Константы плавности (`SCROLL_STIFFNESS`,
 `OPEN_REVEAL_DURATION`, `OPEN_SLIDE`, `POWER_REVEAL_DURATION`) планируется
-сделать настройками `lumen-settings` в Phase 6, чтобы пользователь мог выбрать
-режим производительности или красоты.
+вынести в `lumen-settings` в Phase 6; базовый переключатель
+`[ui] animations = false` уже доступен в `config.toml`.
 
 Меню питания открывается кнопкой рейки и рисуется поверх лаунчера в `Stack`:
 непрозрачный scrim (`#181818`) закрывает панель и закрывается по клику вне
@@ -451,6 +467,16 @@ blur-тень у карточки отключена, поскольку `iced_t
 - сложные всплывающие меню (трей, DBusMenu) придётся рисовать самим;
 - если Phase 3 (лаунчер) упрётся в IME — рассмотреть GTK4 + Relm4 + `gtk4-layer-shell`
   для лаунчера/настроек, оставив панель на Iced (или наоборот).
+
+**Движение и анимации.** Панель и рабочий стол используют общий `Fade<K>` из
+`lumen_common::motion` для hover-подсветки; меню рабочего стола дополнительно
+появляется 120 мс с `ease_out_cubic`, сдвигом 4 px и прозрачностью. Кадры
+запрашиваются только при активном переходе: панель включает условную подписку
+`iced::time::every(16 мс)`, рабочий стол будит condvar-тикер
+`AnimationWake`, а лаунчер — условный `AnimationTick`. При
+`[ui] animations = false` все переходы переключаются мгновенно, а тикеры не
+запускаются. Плавные hover-переходы дополняют плоский Win10-стиль и не меняют
+геометрию/цвета в покое.
 
 **Правила рендера:**
 - обновление только по событиям Wayland/D-Bus/таймерам;

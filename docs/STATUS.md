@@ -9,22 +9,22 @@
 | Phase 0 — Bootstrap | завершена |
 | Phase 1 — Panel POC | завершена: POC, multi-output, fractional scale, 30-мин soak пройден |
 | Phase 2 — Window ops | завершена: задачи, закреплённые приложения, столы, батарея, звук, сеть, MPRIS «сейчас играет», зоны виджетов, обои и рабочий стол готовы |
-| Phase 3 — Launcher | завершена: меню «Пуск» Windows 10, `.desktop`-каталог, fuzzy-поиск, история, плитки с папками, drag&drop, переименование, скроллбар, меню питания, backdrop и single-instance |
-| Workspace | 12 крейтов собираются, 148 тестов проходят |
-| CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), зелёный (run `53150260036` на `51bbca6`) |
+| Phase 3 — Launcher | завершена: меню «Пуск» Windows 10, `.desktop`-каталог, fuzzy-поиск, история, плитки с папками и корзиной, drag&drop, переименование, скроллбар, меню питания, открытие без чёрной полосы, backdrop и single-instance |
+| Workspace | 12 крейтов собираются, 161 тест проходит |
+| CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), зелёный (run `53164242057` на `6e952b7`, rerun attempt 2) |
 | Публичный репозиторий | https://github.com/mars74da4p/lumen-de |
 
 ## Что уже работает
 
 - `cargo fmt --all -- --check` — без замечаний.
 - `cargo clippy --workspace --all-targets -- -D warnings` — без предупреждений.
-- `cargo test --workspace` — 148 тестов: `lumen-apps` (16), `lumen-common` (3),
-  `lumen-config` (8), `lumen-desktop` (15), `lumen-launcher` (54),
+- `cargo test --workspace` — 161 тест: `lumen-apps` (16), `lumen-common` (7),
+  `lumen-config` (9), `lumen-desktop` (17), `lumen-launcher` (60),
   `lumen-panel` (36), `lumen-session` (9), `lumen-wallpaper` (7).
 - `cargo build --release --workspace` — собирается; release-бинарники:
-  `lumen-panel` ≈ 7.1 МиБ, `lumen-wallpaper` ≈ 5.9 МиБ, `lumen-desktop` ≈ 5.3 МиБ
-  (с `tiny-skia`, `resvg`, `cosmic-text`), `lumen-launcher` ≈ 6.2 МиБ
-  (Iced + tiny-skia + `layershellev`), `lumen-session` ≈ 442 КБ, `lumen-ctl` ≈ 292 КБ,
+  `lumen-panel` ≈ 6.9 МиБ, `lumen-wallpaper` ≈ 5.9 МиБ, `lumen-desktop` ≈ 5.3 МиБ
+  (с `tiny-skia`, `resvg`, `cosmic-text`), `lumen-launcher` ≈ 6.3 МиБ
+  (Iced + tiny-skia + `layershellev`), `lumen-session` ≈ 443 КБ, `lumen-ctl` ≈ 292 КБ,
   заглушки ≈ 279 КБ.
 - `lumen-ctl doctor` печатает отчёт об окружении, бинарниках и конфигах
   (включая `lumen-wallpaper` и `lumen-desktop`, без `swaybg`).
@@ -101,11 +101,21 @@
   (`renderer.with_layer`), поэтому последний элемент списка при максимальной
   прокрутке виден целиком и не уходит под панель; зона плиток прокручивается
   попиксельно. Колесо и клавиатура плавно подводят позицию к цели
-  (экспоненциальное сглаживание, `SCROLL_STIFFNESS = 18`); ползунок и трек
-  скроллбара тоже плавно подводят позицию плиток; подписка на кадры 16 мс
-  включается только на время анимации и отключается в покое (idle CPU не растёт).
-  Меню при открытии плавно выезжает снизу из-за панели задач (слайд 24 px,
-  `ease_out_cubic`, 180 мс).
+  (экспоненциальное сглаживание, `SCROLL_STIFFNESS = 18`); непрерывные pixel-события
+  и дискретные line-события разведены (`WheelPixels`/`WheelLines`), парные события
+  одного щелчка дедуплицируются, а ползунок и трек скроллбара тоже плавно
+  подводят позицию плиток. На время прокрутки `ScrollClip` объединяет damage
+  в один прямоугольник вьюпорта; иконки рейки рисуются через `canvas::Cache`,
+  скроллбар и рамка — квадами. Подписка на кадры 16 мс включается только на
+  время анимации и отключается в покое (idle CPU остаётся низким).
+  Меню при открытии плавно вырастает снизу: поверхность стартует высотой 615 px
+  и увеличивается до 639 px через `SizeChange` (`ease_out_cubic`, 180 мс), а
+  содержимое полной высоты 700 px обрезается `ScrollClip`, поэтому чёрной полосы
+  под меню не видно. В открытой папке кнопка-корзина рядом с названием удаляет
+  папку из раскладки (приложения остаются в каталоге); удаление последней записи
+  сбрасывает `launcher-tiles.toml` и возвращает автоматические плитки.
+  Переключатель `[ui] animations = false` отключает анимации лаунчера, панели и
+  рабочего стола мгновенно, в том числе при hot reload.
 - Меню питания лаунчера: «Спящий режим», «Завершение работы» и «Перезагрузка»
   выполняются через `systemctl --no-block --no-ask-password suspend|poweroff|reboot`
   (у `loginctl` нет этих глаголов), «Выход из системы» — `labwc --exit`. Команда
@@ -181,14 +191,14 @@ release `lumen-panel` ≈ 6.8 МиБ; тесты — 88.
 
 | Компонент | Состояние |
 |---|---|
-| `lumen-common` | XDG-пути (`LumenPaths`), включая `state_home`/`state_dir`/`session_log()`, константы, `banner()`, хелперы |
-| `lumen-config` | `Config`, `PanelConfig`, `PanelPosition`, `WidgetsConfig`, `ClockConfig`, `WallpaperConfig`/`WallpaperMode`, `Rgb`; загрузка TOML с лимитом 256 КиБ, ошибки без паник |
+| `lumen-common` | XDG-пути (`LumenPaths`), включая `state_home`/`state_dir`/`session_log()`, константы, `banner()`, хелперы; общий модуль `motion` (`FRAME_INTERVAL`, `ease_out_cubic`, `Fade`) |
+| `lumen-config` | `Config`, `PanelConfig`, `PanelPosition`, `WidgetsConfig`, `ClockConfig`, `UiConfig` (`[ui] animations`), `WallpaperConfig`/`WallpaperMode`, `Rgb`; загрузка TOML с лимитом 256 КиБ, ошибки без паник |
 | `lumen-apps` | общий код приложений: `.desktop` (`load_file`, `XDG_DESKTOP_DIR`, запуск), иконки тем, `PinnedStore` (`pinned.toml`) |
 | `lumen-ctl` | `doctor`, `version`, `help`; вывод в стиле `[ok]` / `[--]` / `[!!]` |
-| `lumen-panel` | layer-shell панель в стиле Windows 10 (знак Lumen, часы/дата, задачи с иконками приложений только активного рабочего стола, контекстное меню задачи «Свернуть/Развернуть/Восстановить/Закрыть» и закрепление приложений в `pinned.toml` с hot reload, перетаскивание закреплённых и запущенных кнопок для смены порядка, рабочие столы, сеть/звук/батарея с зелёной молнией при зарядке, MPRIS-индикатор «сейчас играет» с `PlayPause` по клику, зоны `[panel.widgets]`), панель на каждом выходе (`daemon` + `StartMode::AllScreens`), fractional scale, `--config`/`--check-config`, inotify hot reload + `SIGUSR1`, `lumen-launcher` по клику с reaper-потоком, задачи `wlr-foreign-toplevel-management` (клик — активация/сворачивание), столы `ext-workspace-v1` (клик — переключение), статус через UPower/NetworkManager/PipeWire (`zbus`, `wpctl`/`pactl`), MPRIS через `zbus` |
+| `lumen-panel` | layer-shell панель в стиле Windows 10 (знак Lumen, часы/дата, задачи с иконками приложений только активного рабочего стола, контекстное меню задачи «Свернуть/Развернуть/Восстановить/Закрыть» и закрепление приложений в `pinned.toml` с hot reload, перетаскивание закреплённых и запущенных кнопок для смены порядка, рабочие столы, сеть/звук/батарея с зелёной молнией при зарядке, MPRIS-индикатор «сейчас играет» с `PlayPause` по клику, зоны `[panel.widgets]`, плавные hover-переходы с условным тиком 16 мс и отключением через `[ui] animations`), панель на каждом выходе (`daemon` + `StartMode::AllScreens`), fractional scale, `--config`/`--check-config`, inotify hot reload + `SIGUSR1`, `lumen-launcher` по клику с reaper-потоком, задачи `wlr-foreign-toplevel-management` (клик — активация/сворачивание), столы `ext-workspace-v1` (клик — переключение), статус через UPower/NetworkManager/PipeWire (`zbus`, `wpctl`/`pactl`), MPRIS через `zbus` |
 | `lumen-wallpaper` | обои на `Layer::Background` каждого выхода: PNG/JPEG (fill/fit/stretch) или цвет из `[wallpaper]`, hot reload + `SIGUSR1`, click-through, fallback на цвет при ошибке картинки |
-| `lumen-desktop` | иконки `.desktop` из `XDG_DESKTOP_DIR` на прозрачном `Layer::Bottom` (ARGB8888 через `layershellev`), колоночная сетка, hover/выделение, двойной клик — запуск, drag иконок и групп с `desktop.toml`, drag на панель — закрепление в `pinned.toml`, резинка выделения с живым предпросмотром, собственные меню рабочего стола и иконок, hot reload + `SIGUSR1` |
-| `lumen-launcher` | меню «Пуск» в стиле Windows 10 (656×639, рейка 48 px, поиск, алфавитный список с секциями, сетка medium-плиток 3×6 из закреплённых/избранных/недавних с промежутком 8 px справа от третьей колонки, папки и `launcher-tiles.toml`, drag&drop из списка и плиток, перестановка и извлечение приложений в открытой папке, inline-переименование папки, отдельный скроллбар и колесо над плитками, плавная прокрутка списка и плиток с настоящей обрезкой по вьюпорту, выезд меню при открытии, встроенное меню питания с лёгкой анимацией появления, командами `systemctl` и показом ошибки, hover/выделение), каталог `.desktop` из XDG с `NoDisplay`/`Hidden`/`OnlyShowIn`/`NotShowIn` и локализацией, fuzzy-поиск с debounce 55 мс, история запусков, `--dmenu`/`--query`/`--check-config`, `KeyboardInteractivity::Exclusive`, прозрачный ARGB8888 backdrop на `Layer::Top` для клика вне, single-instance сокет-переключатель по `$XDG_RUNTIME_DIR/lumen-launcher.sock` |
+| `lumen-desktop` | иконки `.desktop` из `XDG_DESKTOP_DIR` на прозрачном `Layer::Bottom` (ARGB8888 через `layershellev`), колоночная сетка, hover/выделение с плавным fade, двойной клик — запуск, drag иконок и групп с `desktop.toml`, drag на панель — закрепление в `pinned.toml`, резинка выделения с живым предпросмотром, собственные меню рабочего стола и иконок с появлением 120 мс (слайд 4 px и fade) и условным condvar-тикером, hot reload + `SIGUSR1`, отключение анимаций через `[ui] animations` |
+| `lumen-launcher` | меню «Пуск» в стиле Windows 10 (656×639, рейка 48 px, поиск, алфавитный список с секциями, сетка medium-плиток 3×6 из закреплённых/избранных/недавних с промежутком 8 px справа от третьей колонки, папки и `launcher-tiles.toml`, drag&drop из списка и плиток, перестановка и извлечение приложений в открытой папке, inline-переименование папки, кнопка-корзина для удаления открытой папки с возвратом к автоматическим плиткам после удаления последней записи, отдельный скроллбар и колесо над плитками с дедупликацией line/pixel-событий, плавная прокрутка списка и плиток с настоящей обрезкой по вьюпорту и объединением damage, открытие ростом высоты layer-surface без чёрной полосы, встроенное меню питания с лёгкой анимацией появления, командами `systemctl` и показом ошибки, hover/выделение), каталог `.desktop` из XDG с `NoDisplay`/`Hidden`/`OnlyShowIn`/`NotShowIn` и локализацией, fuzzy-поиск с debounce 55 мс, история запусков, `--dmenu`/`--query`/`--check-config`, `KeyboardInteractivity::Exclusive`, прозрачный ARGB8888 backdrop на `Layer::Top` для клика вне, single-instance сокет-переключатель по `$XDG_RUNTIME_DIR/lumen-launcher.sock` |
 | `lumen-notifyd` | заглушка, Phase 4 |
 | `lumen-osd` | заглушка, Phase 4 |
 | `lumen-settings` | заглушка, Phase 6 |
@@ -216,7 +226,8 @@ release `lumen-panel` ≈ 6.8 МиБ; тесты — 88.
 
 1. Phase 4: `lumen-notifyd` (`org.freedesktop.Notifications`) и `lumen-osd`.
 2. Пользователю проверить в живой сессии ввод в поле поиска (IME пока не
-   проверялся); открытие по Super/клику «Пуск» и бинды перечитаны labwc.
+   проверялся); открытие по Super/клику «Пуск», корзину папки, плавные переходы
+   панели/рабочего стола и `[ui] animations = false`; бинды перечитаны labwc.
 3. `lumen-session`: добавить остальные компоненты (notifyd и т.д.) по мере их готовности,
    D-Bus activation и systemd units — в Phase 6.
 
@@ -233,6 +244,10 @@ release `lumen-panel` ≈ 6.8 МиБ; тесты — 88.
   (фичи `tiny-skia`, `crisp`, `smol`, `wayland`; `smol` executor; clipboard отключён).
   GTK4 + Relm4 + `gtk4-layer-shell` остаётся запасным вариантом для лаунчера/настроек,
   если Iced упрётся в IME или трей.
+- **Анимации интерфейса — общий слой `lumen_common::motion`:** `Fade` и
+  `ease_out_cubic` используются панелью, рабочим столом и лаунчером; кадры
+  запрашиваются только на время перехода, а `[ui] animations = false` мгновенно
+  отключает переходы и не запускает тикеры.
 - **Внешний вид панели — Windows 10 taskbar:** плоская тёмная полоса `#202020`
   высотой 40 px без скруглений и тени, кнопка «Пуск» с фирменным знаком Lumen
   (стилизованная `L` в цвете `accent`) слева,
@@ -1048,6 +1063,89 @@ release `lumen-panel` ≈ 6.8 МиБ; тесты — 88.
   живая сессия и пользовательские конфиги не тронуты.
 - **Коммиты:** `51bbca6` (`feat(launcher): smooth tile scrolling and animate menu
   opening`); CI run `53150260036` — success.
+
+### 2027-01-01 — Открытие лаунчера без чёрной полосы, корзина папок и общие анимации
+
+- **Открытие лаунчера без чёрного прямоугольника.** Прежний выезд через
+  отрицательное смещение `ScrollClip` обнажал неотрисованную полосу под нижним
+  краем поверхности. Теперь layer-surface стартует высотой `PANEL_START_HEIGHT =
+  PANEL_HEIGHT - OPEN_SLIDE` (615 px) и растёт до 639 px через
+  `Message::SizeChange((PANEL_WIDTH, height))` на условном `AnimationTick`
+  (`open_surface_height`, `ease_out_cubic`, 180 мс). Содержимое сохраняет полную
+  высоту `PANEL_HEIGHT` в `ScrollClip` без смещения, поэтому нижне-привязанная
+  поверхность раскрывает меню снизу вверх без чёрной полосы; при
+  `[ui] animations = false` высота сразу полная. Тесты:
+  `open_slide_animates_surface_height_and_stops_at_rest`,
+  `disabled_animations_open_scroll_and_power_instantly`.
+- **Корзина открытой папки.** В шапке папки сразу после названия появилась
+  кнопка с иконкой корзины (`RailIconKind::Trash`); `Message::DeleteFolder`
+  удаляет запись `tile_records[index]` из раскладки, закрывает папку, сбрасывает
+  прокрутку и сохраняет `launcher-tiles.toml` через `after_tile_change`.
+  Приложения из папки остаются в каталоге и доступны в списке. Если удалена
+  последняя запись раскладки, `TileStore::reset()` удаляет `launcher-tiles.toml`
+  и возвращает автоматические плитки, которые тут же сохраняются. Тесты:
+  `deleting_open_folder_removes_record_closes_view_and_persists`,
+  `deleting_the_only_folder_returns_to_individual_tiles`,
+  `reset_removes_saved_layout`. В headless labwc проверены удаление папки с
+  сохранением оставшейся записи и сброс к автоматическим плиткам после
+  удаления единственной папки.
+- **Колесо и стоимость отрисовки лаунчера.** Непрерывные pixel-события и
+  дискретные line-события разведены в `Message::WheelPixels(f32)` и
+  `Message::WheelLines(f32)`; нулевые дельты отбрасываются, pixel-дельты
+  применяются непрерывно, а line-щелчок переводится в `lines * WHEEL_LINE_PIXELS`
+  (102 px) с вычитанием парной pixel-дельты в окне `WHEEL_PAIR_WINDOW = 15 мс`
+  и дедупликацией хвостовых pixel-событий по недавнему line-событию. Во время
+  прокрутки `ScrollClip::draw` слегка меняет ширину слоя на
+  `0.001 * offset.abs().fract()`, чтобы Iced сообщал один damage-прямоугольник
+  вьюпорта вместо десятков фрагментов: стоимость кадра снизилась с 15–38 мс и
+  множества слоёв до ~6–11 мс и 4 слоёв. Иконки рейки переведены на
+  `canvas::Cache` (ключ `RailIconKey`), скроллбар плиток и рамка панели
+  рисуются квадами, фон приложения — `#242424` без фоновых слоёв rail/panel;
+  idle CPU остаётся около 1–2% в headless-проверке. Тесты:
+  `wheel_notch_deduplicates_paired_pixel_and_line_events`,
+  `wheel_over_tiles_scrolls_tiles_independently_of_the_list`,
+  `touchpad_pixel_scrolling_and_expanded_columns_stay_smooth`.
+- **Общий слой движения и настройка.** Добавлен `lumen_common::motion`:
+  `FRAME_INTERVAL = 16 мс`, `ease_out_cubic`, `Fade<K>` с target/level/advance
+  для hover-переходов и мгновенным переключением при выключенных анимациях.
+  В `lumen-config` добавлена секция `[ui] animations = true` (`UiConfig`,
+  документирована в `configs/lumen/config.toml`); панель, рабочий стол и
+  лаунчер применяют её при старте и hot reload. Тесты:
+  `ease_out_cubic_clamps_and_hits_endpoints`,
+  `fade_animates_between_targets_and_stops`, `clear_drops_all_levels_and_target`,
+  `disabled_fade_switches_immediately`, `parses_ui_animations_toggle`.
+- **Плавные переходы панели.** Hover кнопок «Пуск», рабочих столов,
+  закреплённых/запущенных задач и меню питания идёт через `Fade<HoverId>` с
+  `CursorLeft` и `AnimationTick`; подписка `iced::time::every(FRAME_INTERVAL)`
+  активна только пока `hover_fade.animating()`, в покое таймера нет.
+  `pointer_window` и `bar_hover_at`/`menu_hover_at` пересчитывают hover при
+  движении и смене поверхности; ширина разделителя зон сведена к
+  `ZONE_DIVIDER_WIDTH = 17.0` в отрисовке и hit-test. В headless labwc
+  подтверждён плавный рост подсветки `32 → 44 → 51 → 53 → 55` и отсутствие
+  роста CPU в покое.
+- **Плавные переходы рабочего стола.** Hover иконок и строк контекстного меню
+  анимируются через `Fade`, само меню появляется за 120 мс с `ease_out_cubic`,
+  сдвигом 4 px и прозрачностью. Для кадров добавлен condvar-тикер
+  `AnimationWake`/`spawn_animation_ticker` в `watch.rs`: в покое поток спит на
+  condition variable, тик запрашивается только при активном переходе.
+  Тесты: `animations_advance_hover_and_menu_then_stop`,
+  `disabled_animations_snap_hover_and_menu`. В headless labwc подтверждены
+  плавный fade hover и появление меню по кадрам, а при
+  `[ui] animations = false` — мгновенное переключение без промежуточных кадров.
+- **Проверки.** `./scripts/check.sh` зелёный (fmt, clippy `-D warnings`, 161
+  тест: apps 16, common 7, config 9, desktop 17, launcher 60, panel 36,
+  session 9, wallpaper 7); `git diff --check` чистый;
+  `cargo build --release --workspace -j 1` прошёл, release-бинарники
+  пересобраны, свежий `lumen-launcher` установлен в
+  `~/.local/bin/lumen-launcher` (≈ 6.3 МиБ). UI-сценарии проверены во вложенном
+  headless labwc с изолированными XDG: отсутствие чёрной полосы при открытии
+  (кадры высоты 615→639), плавная прокрутка обычной и расширенной сетки плиток,
+  удаление папки корзиной и сброс последней записи, hover-переходы панели и
+  рабочего стола, появление контекстного меню, отключение анимаций через
+  `[ui] animations = false` и низкий idle CPU. Live-сессия и пользовательские
+  конфиги не тронуты, временные тестовые файлы раскладки удалены.
+- **Коммит:** `6e952b7` (`feat(ui): add configurable motion and polish launcher`);
+  CI run `53164242057` — success.
 
 ## Как продолжать работу
 
