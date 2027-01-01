@@ -1,4 +1,7 @@
 # Lumen theme for labwc — Catppuccin Mocha palette.
+# Install: ~/.local/share/themes/Lumen/labwc/themerc
+# Theme selection: <theme><name>Lumen</name></theme> in rc.xml.
+# Keys: labwc-theme(5).
 # Установка: ~/.local/share/themes/Lumen/labwc/themerc
 # Выбор темы: <theme><name>Lumen</name></theme> в rc.xml.
 # Ключи: labwc-theme(5).

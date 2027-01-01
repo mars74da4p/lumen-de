@@ -1,12 +1,20 @@
 #!/bin/sh
+# Lumen session autostart — run by labwc after reading rc.xml.
 # Lumen session autostart — выполняется labwc после чтения rc.xml.
+# labwc has already set WAYLAND_DISPLAY and (if built with XWayland) DISPLAY.
 # labwc уже выставил WAYLAND_DISPLAY и (если собран с XWayland) DISPLAY.
 
+# Session identity for portals, D-Bus, and XDG consumers.
 # Идентичность сессии для порталов, D-Bus и XDG-потребителей.
 export XDG_CURRENT_DESKTOP=labwc
 export XDG_SESSION_DESKTOP=Lumen
 export XDG_SESSION_TYPE=wayland
 
+# Lumen shell.
+# lumen-session starts the panel, wallpaper (lumen-wallpaper), and desktop icons
+# (lumen-desktop), restarting each component with backoff. Wallpaper is configured
+# in ${XDG_CONFIG_HOME:-~/.config}/lumen/config.toml, section [wallpaper].
+# If lumen-session is not installed, start the components directly.
 # Оболочка Lumen.
 # lumen-session поднимает панель, обои (lumen-wallpaper) и иконки рабочего стола
 # (lumen-desktop), перезапуская каждый компонент с backoff. Обои настраиваются
@@ -26,6 +34,8 @@ else
     done
 fi
 
+# Portals and polkit are usually provided by systemd user units or the distribution.
+# If missing, uncomment the appropriate paths:
 # Порталы и polkit обычно ставятся systemd user units / дистрибутивом.
 # Если их нет — можно раскомментировать подходящие пути:
 # /usr/lib/xdg-desktop-portal-wlr >/dev/null 2>&1 &

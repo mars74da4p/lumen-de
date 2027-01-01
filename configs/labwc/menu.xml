@@ -1,4 +1,5 @@
 <?xml version="1.0"?>
+<!-- Lumen root-menu for labwc. Format: openbox_menu. -->
 <!-- Lumen root-menu для labwc. Формат openbox_menu. -->
 <openbox_menu>
   <menu id="root-menu" label="Lumen">

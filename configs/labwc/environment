@@ -1,11 +1,15 @@
+# labwc session environment (KEY=VALUE format, no shell syntax).
+# Details: labwc-config(5). The file is reloaded on SIGHUP / --reconfigure.
 # Окружение сессии labwc (формат KEY=VALUE, без shell-синтаксиса).
 # Подробнее: labwc-config(5). Файл перечитывается на SIGHUP / --reconfigure.
 
+# XDG_CURRENT_DESKTOP=labwc is important so xdg-desktop-portal-wlr picks up the labwc config.
 # XDG_CURRENT_DESKTOP=labwc важен, чтобы xdg-desktop-portal-wlr подхватил конфиг labwc.
 XDG_CURRENT_DESKTOP=labwc
 XDG_SESSION_DESKTOP=Lumen
 XDG_SESSION_TYPE=wayland
 
+# Uncomment and adjust as needed:
 # Раскомментируй и подгони под себя при необходимости:
 # XCURSOR_THEME=Adwaita
 # XCURSOR_SIZE=24

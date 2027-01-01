@@ -1,3 +1,587 @@
+LUMEN — GUIDE: HOW TO WORK, CODE AND TEST THE DESKTOP ENVIRONMENT
+LANGUAGES: English version first; Russian version below.
+================================================================================
+
+LUMEN — GUIDE: HOW TO WORK, CODE AND TEST THE DESKTOP ENVIRONMENT
+=====================================================
+
+Phase 1 is now complete in the repository: there is a working panel (lumen-panel)
+in Windows 10 style with a task list (with application icons and pinning to the panel)
+and workspaces, a config loader (lumen-config), a shared applications crate
+(lumen-apps), wallpaper (lumen-wallpaper), desktop icons (lumen-desktop) and
+the session supervisor (lumen-session).
+Phase 2 is complete: tasks, pinned applications (including by dragging from the
+desktop), workspaces, battery, sound, network, the MPRIS "now playing" indicator,
+widget zones, wallpaper and the desktop (with icon movement, live rubber-band
+selection and custom menus) are ready. Phase 3 is complete: the lumen-launcher
+launcher — a Windows 10 style Start menu (.desktop catalog, alphabetical list,
+tiles with folders, drag&drop and reordering within folders, inline folder
+renaming, a trash button for deleting a folder, a separate scrollbar, a power
+menu, fuzzy search, history, --dmenu/--query, opening via Super and the panel
+button; the shared smooth transitions of the panel, desktop and launcher are
+disabled via [ui] animations.
+The remaining components are stubs.
+Some of the commands below describe the working cycle that is used as code appears.
+
+
+1. QUICK START
+----------------
+
+    cd ~/lumen-de
+    source "$HOME/.cargo/env"              # if cargo is not found
+    export PATH="$HOME/.local/bin:$PATH"   # so that gh works
+
+Main commands:
+
+    ./scripts/bootstrap.sh                  # build + tests + doctor
+    ./scripts/check.sh                      # fmt + clippy + test (main check)
+    cargo run -p lumen-ctl -- doctor        # environment diagnostics
+    cargo run -p lumen-ctl -- version       # version
+    cargo build --workspace                 # debug build of everything
+    cargo build --release --workspace       # release build
+    cargo test --workspace                  # all tests
+    cargo fmt --all                         # auto-formatting
+
+Check that everything is alive:
+
+    ./scripts/check.sh
+    cargo run -p lumen-ctl -- doctor
+
+doctor currently shows that labwc 0.20.3 is installed, but the current session is
+X11/XFCE. This is normal: for development we can run labwc nested
+or separately.
+
+
+2. WHAT IS WHERE
+----------------
+
+    ~/lumen-de/
+    ├── crates/
+    │   ├── lumen-common/      shared XDG paths, constants, helpers, motion (Fade/easing)
+    │   ├── lumen-config/      schema and loading of config.toml (serde + toml), [ui], [wallpaper]
+    │   ├── lumen-apps/        .desktop, application icons, pinned.toml
+    │   ├── lumen-ctl/         CLI: doctor / version / help
+    │   ├── lumen-panel/       panel (Phase 1 + Phase 2 tasks, Windows 10 style)
+    │   ├── lumen-wallpaper/   wallpaper: layer-shell Background on every output
+    │   ├── lumen-desktop/     desktop icons + drag-to-pin (layershellev)
+    │   ├── lumen-launcher/    launcher (Phase 3)
+    │   ├── lumen-notifyd/     notifications (Phase 4)
+    │   ├── lumen-osd/         OSD (Phase 4)
+    │   ├── lumen-settings/    settings GUI (Phase 6)
+    │   └── lumen-session/     supervisor of the panel, wallpaper and desktop (Phase 2 / 6)
+    ├── configs/
+    │   ├── labwc/             rc.xml, menu.xml, autostart, environment
+    │   └── lumen/config.toml  example shell config
+    ├── themes/Lumen/          labwc theme (Catppuccin Mocha)
+    ├── scripts/               bootstrap, check, doctor, install-session
+    ├── docs/                  ARCHITECTURE.md, STATUS.md
+    ├── README.md
+    ├── ROADMAP.md
+    ├── GUIDE.txt              this file
+    └── HANDOFF.local.md       local context for AI (not in git)
+
+Key documents that we read before a task:
+
+  - ROADMAP.md         — what to do now;
+  - docs/STATUS.md     — what has already been done and what comes next;
+  - docs/ARCHITECTURE.md — components, protocols, D-Bus, configs;
+  - HANDOFF.local.md   — local machine details and rules.
+
+
+3. HOW TO CODE: THE DAILY CYCLE
+------------------------------
+
+Step 1. Choose a task from the roadmap.
+  Open ROADMAP.md, find the first open phase (currently Phase 2) and take
+  ONE item. Do not try to write the whole DE at once.
+
+Step 2. Create a branch (optional, but convenient).
+
+    git switch -c feat/panel-poc
+
+  For small fixes you can commit directly to main, but for large phases a
+  branch + PR is better.
+
+Step 3. Write code.
+  Example: you are adding a clock widget to lumen-panel.
+    1. Put pure logic (time formatting, calculating the next minute
+       boundary) into a separate function/module.
+    2. Write a unit test for it right away in #[cfg(test)] mod tests.
+    3. Connect the UI part to this function.
+    4. No unwrap() on external data: config, D-Bus, Wayland, .desktop
+       can be broken.
+    5. Event-driven rendering: the clock updates once a minute, not 60 times per second.
+
+Step 4. Check locally.
+
+    cargo fmt --all
+    cargo check -p lumen-panel          # quick compilation check
+    cargo build -p lumen-panel          # build a specific crate
+    ./scripts/check.sh                  # full set: fmt + clippy + test
+
+Step 5. Run and check in labwc.
+  How to run — see section 5 "How to test".
+
+Step 6. Update the state files.
+  After each change:
+    - a checkbox in ROADMAP.md, if you closed an item;
+    - an entry in docs/STATUS.md — what was done, what comes next;
+    - HANDOFF.local.md — if the state, commits, environment
+      or plans have changed;
+    - README.md / docs/ARCHITECTURE.md — if the architecture
+      or component statuses have changed.
+
+Step 7. Commit and push.
+
+    git add -A
+    git commit -m "feat(panel): add clock widget"
+    git push -u origin feat/panel-poc     # or git push, if you commit to main
+    gh run list                           # check CI
+
+Commits — Conventional Commits without emoji:
+
+    feat(panel): add layer-shell surface
+    fix(notifyd): handle replaces_id
+    docs(roadmap): mark panel POC done
+    chore(ci): cache cargo
+
+
+4. HOW TO ADD A DEPENDENCY OR A NEW CRATE
+------------------------------------------
+
+A new dependency — only if it is really painful without it. First check std
+and what is already available.
+
+    # dependency for a specific crate
+    cargo add -p lumen-panel iced
+
+    # shared dependency for the workspace — add it manually to Cargo.toml:
+    # [workspace.dependencies]
+    # serde = { version = "1", features = ["derive"] }
+    # and in the crate: serde.workspace = true
+
+After adding:
+
+    cargo tree -p lumen-panel       # see what was pulled in
+    cargo build -p lumen-panel
+
+New component:
+
+    cargo new --bin crates/lumen-foo
+
+Then bring Cargo.toml in line with the style of the other crates (version.workspace = true
+etc.), add a description to README.md, docs/ARCHITECTURE.md, ROADMAP.md.
+
+Code rules:
+  - one crate = one binary; shared code — in lumen-common
+    (later lumen-config, lumen-ipc);
+  - paths only through LumenPaths, no /home/... in code;
+  - do not block the Wayland/event loop with heavy I/O — use threads/spawn_blocking;
+  - do not panic in daemons on user data;
+  - logs — to stderr and/or ~/.local/state/lumen/;
+  - XDG configs: ~/.config/lumen/config.toml, labwc — ~/.config/labwc/*;
+  - no network requests from the shell without an explicit need.
+
+
+5. HOW TO TEST YOUR DE
+-------------------------
+
+Testing is a ladder from the safest checks to a real session.
+
+LEVEL 1. STATIC CHECKS
+
+    cargo fmt --all -- --check
+    cargo clippy --workspace --all-targets -- -D warnings
+    cargo test --workspace
+
+Or with a single command:
+
+    ./scripts/check.sh
+
+This must be green BEFORE any push.
+
+LEVEL 2. UNIT TESTS OF LOGIC
+
+Test pure functions: the .desktop parser, time formatting, calculation of panel
+zones, config parsing, handling of D-Bus structures.
+
+    cargo test -p lumen-common
+    cargo test -p lumen-panel
+
+LEVEL 3. RUNNING THE BINARY WITHOUT A GUI
+
+The panel, wallpaper, desktop and session can be checked without a compositor:
+
+    ./target/debug/lumen-panel --version
+    ./target/debug/lumen-panel --check-config --config configs/lumen/config.toml
+    ./target/debug/lumen-wallpaper --check-config --config configs/lumen/config.toml
+    ./target/debug/lumen-desktop --check-config --config configs/lumen/config.toml
+    ./target/debug/lumen-panel --help
+    ./target/debug/lumen-session --help
+
+`--check-config` parses the TOML and colors, prints `config ok` or an error and exits.
+To run in labwc use `lumen-session` — it will find `lumen-panel`,
+`lumen-wallpaper` and `lumen-desktop` next to itself (or in PATH), start them,
+write a log to `~/.local/state/lumen/session.log` and restart a crashed component
+with backoff. Flags: `--panel`, `--wallpaper`, `--desktop`, `--log`.
+
+LEVEL 4. NESTED LABWC (SAFE WAY)
+
+The most convenient way to check the panel without leaving XFCE: run labwc
+as a window inside X11 (wlroots supports the X11 backend, and it is present in labwc 0.20.3).
+
+First install the minimal set, if not already present:
+
+    sudo pacman -S --needed foot wayland-utils grim slurp wl-clipboard
+
+Build the debug binaries:
+
+    cd ~/lumen-de
+    cargo build --workspace
+
+Run nested labwc with our test config and our binaries in PATH:
+
+    mkdir -p /tmp/lumen-test/config /tmp/lumen-test/state
+    chmod 700 /tmp/lumen-test /tmp/lumen-test/config /tmp/lumen-test/state
+    cp -r configs/lumen /tmp/lumen-test/config/
+    XDG_RUNTIME_DIR=/tmp/lumen-test XDG_CONFIG_HOME=/tmp/lumen-test/config \
+    XDG_STATE_HOME=/tmp/lumen-test/state \
+    PATH="$PWD/target/debug:$PATH" \
+    WLR_BACKENDS=x11 WLR_RENDERER=pixman WLR_X11_OUTPUTS=1 \
+    labwc -C "$PWD/configs/labwc" -d
+
+What this does:
+  - -C "$PWD/configs/labwc" — labwc reads configs from the repository, NOT touching
+    your ~/.config/labwc;
+  - -d — verbose logs to the terminal;
+  - PATH="$PWD/target/debug:$PATH" — autostart and hotkeys (lumen-launcher,
+    lumen-session/lumen-panel) find the freshly built binaries;
+  - WLR_BACKENDS=x11 — labwc opens as a window in the X11 session instead of grabbing the screen;
+  - separate XDG_RUNTIME_DIR/CONFIG_HOME/STATE_HOME — the test Wayland socket,
+    config and log do not overlap with the real session.
+
+Inside nested labwc:
+  - open a terminal: Super+T (or Super+Return — the standard labwc binding,
+    if foot is installed);
+  - start the component manually (you need to set XDG_RUNTIME_DIR and WAYLAND_DISPLAY
+    from the test environment):
+
+        lumen-panel --config /tmp/lumen-test/config/lumen/config.toml
+
+    or simply restart labwc — autostart will pick up lumen-session from PATH;
+  - screenshot of the output: `grim /tmp/lumen-test/shot.png` (with the same XDG_RUNTIME_DIR
+    and WAYLAND_DISPLAY);
+  - liveness/hot reload: `kill -USR1 $(pgrep -n lumen-panel)` re-reads the config;
+    `kill -9 $(pgrep -n lumen-panel)` tests the restart through lumen-session;
+  - wallpaper: the `[wallpaper]` section in `config.toml` (`image`, `color`, `mode`), the file —
+    PNG/JPEG; if the image is missing/invalid, `color` is drawn;
+  - desktop: `.desktop` icons from `XDG_DESKTOP_DIR` (fallback `~/Desktop`),
+    no permanent frame, blue hover and selection; a double click launches
+    the application, dragging moves icons (and groups) along the grid and records
+    positions in `desktop.toml`, dragging onto the panel writes `pinned.toml`, the panel
+    picks up the pin without a restart; LMB on empty space — selection rubber band;
+    RMB on empty space and on an icon opens the custom desktop
+    and application menus.
+
+Useful things:
+
+    labwc --reconfigure    # re-read the config without a restart
+    labwc --exit           # exit nested labwc
+
+If nested labwc captured input and XFCE does not respond: switch to
+another TTY (Ctrl+Alt+F2), log in and kill the process:
+
+    pkill -f 'labwc.*configs/labwc'
+
+If WLR_BACKENDS=x11 did not start in your wlroots build — use a TTY
+(below) or a real session via a display manager.
+
+About the theme: if labwc complains that the Lumen theme is not found, for the POC this is not
+critical. For the full look copy only the theme:
+
+    mkdir -p ~/.local/share/themes/Lumen/labwc
+    cp themes/Lumen/labwc/themerc ~/.local/share/themes/Lumen/labwc/themerc
+
+LEVEL 5. SEPARATE TTY OR REAL SESSION
+
+If you want to check without XFCE:
+  1. Switch to a TTY: Ctrl+Alt+F3 (XFCE stays on Ctrl+Alt+F1/F7).
+  2. Log in as marsel.
+  3. Start labwc with the test config:
+
+        cd ~/lumen-de
+        export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PWD/target/debug:$PATH"
+        labwc -C "$PWD/configs/labwc" -d
+
+     If it complains about D-Bus/session — try:
+        dbus-run-session -- labwc -C "$PWD/configs/labwc" -d
+
+  Exit: labwc --exit or Ctrl+Alt+F1/F7 to return to XFCE.
+
+Real session via a display manager: there is no dedicated session .desktop file yet
+(it is in Phase 6). If you select the regular labwc in the DM, it will use your current
+~/.config/labwc, not the repository configs. To install the Lumen configs, there is:
+
+    ./scripts/install-session.sh
+
+But it WILL OVERWRITE existing files in ~/.config/labwc (with a backup
+*.bak.<timestamp>). Do not run it without an explicit need; for development
+-C and nested labwc are enough.
+
+
+6. WHAT TO CHECK FOR COMPONENTS (CHECKLIST)
+-----------------------------------------
+
+PANEL (lumen-panel) — Phase 1 + Phase 2 tasks
+  [x] visible in labwc, occupies the bottom/top zone, windows do not overlap it;
+  [x] Windows 10 style: flat dark 40 px strip, Start button with the Lumen brand
+      mark on the left,
+      clock/date in two lines on the right (configurable in [panel]);
+  [x] the clock ticks on the minute boundary, CPU at idle ~0%;
+  [x] the Start button launches lumen-launcher (the child process is reused);
+  [x] changes to config.toml are picked up without a restart (hot reload + SIGUSR1);
+  [x] an invalid config does not crash the panel (it is logged, the previous one remains);
+  [x] multiple outputs (one panel per output) and fractional scale 1.5;
+  [x] tasks: wlr-foreign-toplevel-management, a click activates/minimizes the window,
+      active and minimized tasks are visually distinct; application icons
+      (.desktop + icon theme, SVG/PNG) and a placeholder when the icon is missing;
+  [x] tasks of the active workspace only (`task_workspaces` heuristic,
+      the active window is reassigned to the new workspace after 40 ms);
+  [x] task context menu on right click (xdg_popup at the cursor, in the spirit of
+      Windows 10): "Minimize", "Maximize", "Restore", "Close" with
+      icons, composition depends on window state, closes on an action and on a click outside;
+  [x] pinned applications: "Pin/Unpin to panel" in the context
+      menu, pinned.toml next to config.toml; at rest the icon is 48 px, when running it
+      expands into a 200 px button with a label without duplicates (window grouping,
+      "Close all windows"), launch via .desktop; dragging from the desktop
+      writes pinned.toml, the panel hot-reloads it without a restart;
+  [x] dragging buttons of pinned and running applications changes their
+      order (pinned ones are saved in pinned.toml, after a drag a click
+      is suppressed);
+  [x] "Show desktop": a blue strip (accent * 0.85) at the right edge across
+      the full height of the panel; a click minimizes all windows, a repeated click restores
+      those minimized by this action;
+  [x] workspaces: ext-workspace-v1, buttons 1–4, a click switches the workspace;
+      a white strip under the number of the active workspace, background only on hover,
+      a separator between workspaces and tasks;
+  [x] system widgets: network (NetworkManager), sound (PipeWire/wpctl), battery
+      (UPower, green lightning when charging), canvas icons, without the service the widget is hidden;
+  [x] MPRIS "now playing" indicator (the `mpris` widget): active player
+      (Playing > Paused > freshness), an Artist — Title label with truncation, dimmed when paused,
+      hidden when Stopped/no player, a click — PlayPause;
+  [x] widget zones left/center/right from [panel.widgets], by default the clock is on the right;
+  [x] 30 minutes of operation — RSS does not grow (soak: 2 outputs, scale 1.5; RSS 5.6–6.5 MB
+      after the plateau, HWM 11.4 MB, CPU 0.02%).
+
+WALLPAPER (lumen-wallpaper)
+  [x] Layer::Background layer on every output, full-anchor, size=(0,0);
+  [x] PNG/JPEG in fill/fit/stretch modes or a solid color; an image error
+      does not crash the service (it is logged, the color remains);
+  [x] hot reload of config.toml + SIGUSR1, clicks pass through the layer;
+  [x] example config: `[wallpaper] image/color/mode` in configs/lumen/config.toml.
+
+DESKTOP (lumen-desktop)
+  [x] transparent Layer::Bottom layer (own ARGB8888 buffers via layershellev),
+      the wallpaper is visible through the desktop; ARGB8888 only, not Xrgb8888;
+  [x] column grid of .desktop icons from XDG_DESKTOP_DIR (fallback ~/Desktop),
+      SVG/PNG icons and a placeholder with the first letter, labels truncated to 24 characters;
+  [x] icons without a permanent frame: blue fill and light blue frame on
+      hover, denser selection for selected ones (in the spirit of Windows 10);
+  [x] input region over the entire surface: clicks on empty space do not reach labwc;
+  [x] LMB on empty space — selection rubber band (icons are selected already while
+      dragging), a simple click clears the selection, Ctrl+click adds/removes
+      an icon (if modifiers are delivered);
+  [x] RMB on empty space — custom menu ("Refresh", "Arrange icons",
+      "Open terminal"); RMB on an icon — "Open", "Pin/Unpin to
+      taskbar", "Open location"; menus are drawn in the ARGB buffer;
+  [x] double click (< 400 ms) launches the application via lumen-apps::desktop;
+  [x] dragging an icon or group (8 px threshold): ghost icon, snapping to
+      the grid, saving positions to desktop.toml next to the active config.toml,
+      displacing an occupied cell; a drop onto the panel writes PinnedApp to pinned.toml;
+  [x] "Arrange icons" sorts by name and resets desktop.toml;
+  [x] hot reload of the directory and config (inotify + SIGUSR1), cache of icons, labels
+      and menu texts;
+  [x] CLI --version/--help/--config/--check-config.
+
+LAUNCHER (lumen-launcher) — Phase 3
+  [x] opens via Super / Super+Space (bindings in rc.xml) and via the Start button;
+      launching again closes the open menu (single-instance socket);
+  [x] Windows 10 style Start menu: a 656×639 panel (an 8 px free gap is left after
+      the third column of tiles, like between columns), a 48 px rail,
+      an alphabetical list of applications with sections, a 3×6 tile grid
+      (pinned, desktop favorites, recent), compact search,
+      hover/selection;
+  [x] tile and folder layout is saved in launcher-tiles.toml (a folder is more
+      than one application in an [[tile]] entry, optional name); until the first
+      change, auto-layout applies, a folder opens in the tiles area
+      with a "Back" button;
+  [x] tile drag&drop: from the list onto a tile/into a folder or empty space, tiles onto
+      a tile (merge into a folder), onto the gap/edge/left border
+      (reorder); inside an open folder tiles are reordered, and
+      an application dragged onto the header is extracted as a separate
+      tile; after a drag a false click is suppressed;
+  [x] inline renaming of an open folder: a click on the name in the header opens
+      a field, Enter or a click outside saves the name (the menu stays open), Escape
+      cancels the edit, an empty name restores the "Folder" placeholder;
+  [x] a trash button next to the name of an open folder deletes its entry from
+      launcher-tiles.toml (the applications remain in the catalog); deleting the last
+      entry resets the file and returns automatic tile layout;
+  [x] separate scrolling of tiles: the wheel over the tiles area, a slider and a click on
+      the track in the right 8-px gutter; when the list is hidden — 5 columns;
+  [x] scrolling of the list and tiles is clipped to the viewport (the ScrollClip widget):
+      the last row of the list is fully visible, tiles scroll pixel by pixel;
+  [x] smooth scrolling of the list and tiles (exponential smoothing,
+      separate pixel/line wheel events with deduplication, damage merging,
+      16 ms frames only during animation), smooth tile scrollbar,
+      opening by growing the layer-surface height 615→639 px without a black strip (180 ms)
+      and the appearance of the power menu (slide/fade 140 ms);
+  [x] shared switch [ui] animations = true|false in config.toml (hot reload)
+      for the panel, desktop and launcher; false switches states immediately and
+      does not start tickers; fine-grained parameters and profiles — in lumen-settings (Phase 6);
+  [x] power menu in the rail: sleep, shutdown, reboot, log out
+      (systemctl suspend/poweroff/reboot, labwc --exit); closes
+      on Escape and on a click on the dimming/outside the card; a command error is shown
+      in the card, the menu remains open;
+  [x] searches .desktop entries from ~/.local/share/applications and XDG_DATA_DIRS taking into
+      account NoDisplay/Hidden/OnlyShowIn/NotShowIn and localization Name[ru], fuzzy search
+      with debounce, launch history in launcher-history.toml;
+  [x] Escape, a click outside the panel (transparent ARGB backdrop), loss of focus and launching
+      an application close the menu;
+  [x] applications are launched via .desktop (Exec field codes, Terminal=true);
+  [x] keyboard input works over other windows (KeyboardInteractivity::Exclusive);
+  [x] --dmenu, --query, --config, --check-config, --version/--help;
+  [x] search < 100 ms on 500+ .desktop entries (600 files: load 9.4 ms, search 0.46 ms),
+      RSS of the release process ≈ 21 MB (target ≤ 30 MB).
+
+NOTIFICATIONS (lumen-notifyd)
+  [ ] notify-send "тест" "привет" shows a notification;
+  [ ] busctl --user list | grep -i lumen shows the service;
+  [ ] actions, replaces_id, timeout, DND work.
+
+SESSION (lumen-session) — Phase 2
+  [x] launches the panel, wallpaper and desktop (optional missing
+      components are skipped) and writes a log to ~/.local/state/lumen/session.log;
+  [x] kill -9 of any component → only that one is restarted with backoff
+      (1→2→4→8→16→30 s), the others keep running;
+  [x] correctly terminates all components on SIGTERM/SIGINT (2 s for graceful,
+      then SIGKILL); flags --panel/--wallpaper/--desktop/--log;
+  [x] protection against a second instance: flock on $XDG_STATE_HOME/lumen/session.lock,
+      a repeated launch exits quietly (including from the ~/Desktop/lumen.desktop shortcut).
+
+RESOURCES
+
+    PID=$(pgrep -n lumen-panel)
+    ps -o pid,rss,vsz,pcpu,etime,comm -p "$PID"
+    awk '/VmRSS/ {printf "%.1f MiB\n", $2/1024}' "/proc/$PID/status"
+
+    # current CPU over time
+    top -b -n 2 -d 5 -p "$PID" | tail -5
+
+Targets from README: panel ≤ 40 MB, launcher ≤ 30 MB, notifyd ≤ 15 MB,
+the whole shell ≤ 100–150 MB, idle CPU < 0.5%.
+
+
+7. DEBUGGING
+----------
+
+WAYLAND
+
+    WAYLAND_DEBUG=1 lumen-panel                 # all Wayland messages
+    WAYLAND_DEBUG=1 cargo run -p lumen-panel
+    wayland-info | grep -iE 'layer|foreign|workspace|session-lock|text-input'
+
+wayland-info will show which protocols are actually present in labwc 0.20.3:
+layer-shell, foreign-toplevel, ext-workspace, session-lock, etc.
+
+LABWC
+
+    labwc -d                                    # debug logs at startup
+    LABWC_DEBUG_KEY_STATE=1 labwc -d            # hotkey debugging
+    labwc --reconfigure                         # re-read the config
+    labwc --exit                                # exit
+
+D-BUS
+
+    dbus-monitor --session
+    dbus-monitor --session "interface='org.freedesktop.Notifications'"
+    busctl --user list | grep -i lumen
+    busctl --user tree org.lumen.Notifications
+    notify-send "test" "hello"
+
+RUST
+
+    RUST_BACKTRACE=1 cargo run -p lumen-panel
+    cargo clippy --workspace --all-targets -- -D warnings
+    cargo doc --workspace --no-deps --open
+    strace -f -e trace=file ./target/debug/lumen-panel
+
+TYPICAL PROBLEMS
+
+  Symptom: cargo: command not found
+    Solution: source "$HOME/.cargo/env"
+
+  Symptom: gh: command not found
+    Solution: export PATH="$HOME/.local/bin:$PATH"
+
+  Symptom: the panel does not appear
+    Cause/solution: no layer-shell (not labwc?), an error in anchor/exclusive
+    zone; see WAYLAND_DEBUG=1 and labwc -d.
+
+  Symptom: the hotkey does not launch lumen-launcher
+    Cause/solution: the binary is not in labwc's PATH; add target/debug to PATH
+    before starting labwc or specify an absolute path in rc.xml.
+
+  Symptom: labwc cannot find the Lumen theme
+    Solution: copy themerc to ~/.local/share/themes/Lumen/labwc/.
+
+  Symptom: labwc does not start nested
+    Solution: try without WLR_RENDERER, or use a TTY/display manager.
+
+  Symptom: broke the labwc config
+    Solution: restore the file from *.bak.<timestamp> created by install-session.sh.
+
+
+8. GIT, CI AND DOCUMENTATION
+------------------------
+
+  - Default branch: main, remote origin → GitHub mars74da4p/lumen-de.
+  - CI (.github/workflows/ci.yml) runs on push/PR: fmt, clippy, test,
+    release build.
+  - Check:
+
+        gh run list -R mars74da4p/lumen-de --limit 5
+        gh run watch
+
+  - After each change update:
+      ROADMAP.md            — checkboxes;
+      docs/STATUS.md        — log and next steps;
+      HANDOFF.local.md      — local context for the next AI;
+      README.md / docs/ARCHITECTURE.md — if the architecture
+      or status has changed.
+
+  - Do not force-push without need; do not commit secrets and *.local.md.
+
+
+9. WHAT TO DO RIGHT NOW
+--------------------------
+
+  1. Make sure the baseline is green:
+
+        cd ~/lumen-de
+        ./scripts/check.sh
+        cargo run -p lumen-ctl -- doctor
+
+  2. Install the test packages (if you want to run labwc right away):
+
+        sudo pacman -S --needed foot wayland-utils grim slurp wl-clipboard
+
+  3. Phase 1 soak has passed, Phase 2 and Phase 3 (the `lumen-launcher` launcher) are closed;
+     next is Phase 4 — notifications (`lumen-notifyd`) and OSD (`lumen-osd`).
+
+================================================================================
+RUSSIAN VERSION
+================================================================================
+
 LUMEN — ГАЙД: КАК РАБОТАТЬ, КОДИТЬ И ТЕСТИРОВАТЬ DE
 =====================================================
 

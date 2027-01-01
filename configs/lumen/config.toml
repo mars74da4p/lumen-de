@@ -1,7 +1,12 @@
 # Lumen shell config — hot-reload friendly, human editable.
+# Example file. Install: ./scripts/install-session.sh
+# Path: ${XDG_CONFIG_HOME:-~/.config}/lumen/config.toml
 # Файл-пример. Установка: ./scripts/install-session.sh
 # Путь: ${XDG_CONFIG_HOME:-~/.config}/lumen/config.toml
 
+# Panel appearance, in the style of the Windows 10 taskbar:
+# a flat dark bar across the full width, the Start button on the left,
+# and the system tray with clock and date on the right.
 # Оформление панели — в духе панели задач Windows 10:
 # плоская тёмная полоса во всю ширину, кнопка «Пуск» слева,
 # системный трей с часами и датой справа.
@@ -14,6 +19,10 @@ background = "#202020"
 foreground = "#ffffff"
 accent = "#0078d7"
 
+# Widget layout across the panel zones. Available: launcher, workspaces, tasks,
+# mpris, network, volume, battery, clock. Unknown names are skipped.
+# mpris is the "now playing" indicator (MPRIS); clicking toggles pause/resume.
+# Default matches Windows 10: clock on the right, empty center.
 # Раскладка виджетов по зонам панели. Доступно: launcher, workspaces, tasks,
 # mpris, network, volume, battery, clock. Неизвестные имена пропускаются.
 # mpris — индикатор «сейчас играет» (MPRIS), клик ставит паузу/продолжает.
@@ -24,10 +33,12 @@ center = []
 right = ["mpris", "network", "volume", "battery", "clock"]
 
 [panel.clock]
-format = "%H:%M" # верхняя строка трея; %H:%M:%S — если очень хочется секунд
-date_format = "%d.%m.%Y" # нижняя строка трея; пустая строка — скрыть дату
+format = "%H:%M" # Upper tray line; %H:%M:%S if seconds are really wanted / верхняя строка трея; %H:%M:%S — если очень хочется секунд
+date_format = "%d.%m.%Y" # Lower tray line; empty string hides the date / нижняя строка трея; пустая строка — скрыть дату
 tooltip_format = "%A, %d %B %Y"
 
+# Desktop wallpaper (lumen-wallpaper service). image is a PNG/JPEG path
+# (~ is supported); an empty string uses a solid color. mode: fill, fit, stretch.
 # Обои рабочего стола (сервис lumen-wallpaper). image — путь к PNG/JPEG
 # (поддерживается ~), пустая строка — сплошной цвет. mode: fill, fit, stretch.
 [wallpaper]
@@ -40,6 +51,8 @@ terminal = "foot"
 max_results = 12
 fuzzy = true
 
+# Smooth interface transitions (panel, desktop, launcher).
+# false disables animation and switches instantly.
 # Плавные переходы интерфейса (панель, рабочий стол, лаунчер).
 # false — мгновенные переключения без кадров анимации.
 [ui]

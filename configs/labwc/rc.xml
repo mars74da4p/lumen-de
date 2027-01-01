@@ -2,6 +2,7 @@
 <!--
   Lumen starter config for labwc.
   Docs: https://labwc.github.io/labwc-config.5.html
+  Install: ./scripts/install-session.sh (backs up existing files).
   Установка: ./scripts/install-session.sh (с бэкапом существующих файлов).
 -->
 <labwc_config>
@@ -11,6 +12,7 @@
     <adaptiveSync>no</adaptiveSync>
   </core>
 
+  <!-- Four workspaces for the Lumen taskbar (workspace pager). -->
   <!-- Четыре рабочих стола для панели задач Lumen (workspace pager). -->
   <desktops number="4" />
 
@@ -46,6 +48,7 @@
   </theme>
 
   <keyboard>
+    <!-- Standard labwc bindings: A-Tab, A-F4, W-arrows, audio/brightness, etc. -->
     <!-- Штатные бинды labwc: A-Tab, A-F4, W-стрелки, аудио/яркость и т.д. -->
     <default />
 
@@ -60,6 +63,7 @@
       <action name="Execute" command="sh -c 'if [ -x &quot;$HOME/.local/bin/lumen-launcher&quot; ]; then exec &quot;$HOME/.local/bin/lumen-launcher&quot;; else exec lumen-launcher; fi'" />
     </keybind>
 
+    <!-- Super+T — terminal. -->
     <!-- Super+T — терминал. -->
     <keybind key="W-t">
       <action name="Execute" command="foot" />

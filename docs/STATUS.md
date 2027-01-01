@@ -1,3 +1,1163 @@
+<p align="center"><a href="#english">English</a> · <a href="#russian">Русский</a></p>
+
+<a id="english"></a>
+# Project Status
+
+Last updated: 2027-01-01.
+
+## Summary
+
+| Area | Status |
+|---|---|
+| Phase 0 — Bootstrap | complete |
+| Phase 1 — Panel POC | complete: POC, multi-output, fractional scale, 30-minute soak passed |
+| Phase 2 — Window ops | complete: tasks, pinned apps, workspaces, battery, sound, network, MPRIS "now playing", widget zones, wallpaper and desktop ready |
+| Phase 3 — Launcher | complete: Windows 10 "Start" menu, `.desktop` catalog, fuzzy search, history, tiles with folders and trash, drag&drop, renaming, scrollbar, power menu, opening without a black bar, backdrop and single-instance |
+| Workspace | 12 crates build, 161 tests pass |
+| CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), green (run `53164242057` on `6e952b7`, rerun attempt 2) |
+| Public repository | https://github.com/mars74da4p/lumen-de |
+
+## What Already Works
+
+- `cargo fmt --all -- --check` — no issues.
+- `cargo clippy --workspace --all-targets -- -D warnings` — no warnings.
+- `cargo test --workspace` — 161 tests: `lumen-apps` (16), `lumen-common` (7),
+  `lumen-config` (9), `lumen-desktop` (17), `lumen-launcher` (60),
+  `lumen-panel` (36), `lumen-session` (9), `lumen-wallpaper` (7).
+- `cargo build --release --workspace` — builds; release binaries:
+  `lumen-panel` ≈ 6.9 MiB, `lumen-wallpaper` ≈ 5.9 MiB, `lumen-desktop` ≈ 5.3 MiB
+  (with `tiny-skia`, `resvg`, `cosmic-text`), `lumen-launcher` ≈ 6.3 MiB
+  (Iced + tiny-skia + `layershellev`), `lumen-session` ≈ 443 KB, `lumen-ctl` ≈ 292 KB,
+  stubs ≈ 279 KB.
+- `lumen-ctl doctor` prints a report on the environment, binaries and configs
+  (including `lumen-wallpaper` and `lumen-desktop`, without `swaybg`).
+- Configs `configs/labwc/*.xml` and `configs/lumen/config.toml` parse cleanly;
+  `lumen-panel`, `lumen-wallpaper` and `lumen-desktop` with `--check-config` report `config ok`.
+- Scripts `scripts/*.sh` and `configs/labwc/autostart` pass `bash -n`.
+- The panel was verified in a nested labwc (`WLR_BACKENDS=x11`, `WLR_RENDERER=pixman`,
+  isolated `XDG_RUNTIME_DIR`): Windows 10 look, color hot reload, `SIGUSR1`,
+  `kill -9` → restart via `lumen-session`, session `SIGTERM` → panel stops.
+- Headless labwc (`WLR_HEADLESS_OUTPUTS=2`, two 1280×720 outputs): the panel creates a
+  layer-surface on each output, height hot reload applies to both panels.
+- Fractional scale 1.5 via `zwlr_output_manager_v1` (test helper outside the repo):
+  a 40 logical px panel occupies 59 physical px, after reload 48 logical → 71 px,
+  the Lumen mark scales (bbox 24×27 physical px), both panels redraw.
+- Tasks via `wlr-foreign-toplevel-management` verified in headless labwc: a
+  `qterminal` window appears in the panel, a second window adds a second button,
+  closing removes the button; the virtual pointer (`wlr-virtual-pointer`) clicks to minimize
+  the active task and restores it again; clicking "Start" launches
+  `lumen-launcher` (stub) without zombie processes.
+- Application icons in tasks: `app_icons.rs` finds `.desktop` by `app_id`
+  (also by `StartupWMClass`), takes `Icon=` and looks up SVG/PNG in the icon theme
+  (`Papirus-Dark` from GTK settings, `Inherits`, XDG directory fallback);
+  a task button shows a 16 px icon + label, and a window outline when no icon is found.
+- Workspaces are separated from tasks by a 1×18 px vertical divider; the active
+  workspace is underlined by a 2 px white bar, the number is centered in the cell, the
+  background is highlighted only on hover.
+- Workspaces via `ext-workspace-v1` verified in headless labwc with 4 workspaces
+  (`configs/labwc/rc.xml`): the panel shows buttons 1–4, the active workspace
+  is underlined by a white bar, a click switches workspaces (activity confirmed by
+  a separate `ext-workspace-v1` client).
+- Only windows on the active workspace are shown in the taskbar:
+  `wlr-foreign-toplevel-management` does not report a window's workspace, so the panel
+  assigns new windows to the current active workspace and 40 ms after a workspace
+  change reassigns the active window to the new workspace (`task_workspaces` in `app.rs`).
+- Right-clicking a task button opens a Windows 10-style context menu
+  (`xdg_popup` above the panel at the cursor): "Minimize", "Maximize",
+  "Restore", "Close" with icons; the set of items depends on the window
+  state, the menu closes after an action and on a click outside it.
+- Pinning applications to the taskbar: the task context menu offers
+  "Pin to taskbar" (for a pinned button — "Unpin from taskbar"),
+  the list is stored in `pinned.toml` next to the active `config.toml` and survives
+  a panel restart. At rest a pinned app shows only an icon
+  in a 48 px button; when launched it is not duplicated but expands into a shared
+  200 px button with an icon and window label. Multiple windows of one app are
+  grouped: a click activates/minimizes the group, the menu has "Close all
+  windows". Launching goes through `.desktop` (`desktop.rs`: `Exec=`, field codes,
+  `Terminal=true`, `Path=`) with a fallback to `app_id` as the program. Right-clicking
+  an icon with no windows opens a "Launch" / "Unpin from taskbar" menu.
+- Wallpaper (`lumen-wallpaper`): its own `Layer::Background` on each output
+  (Iced + `iced_layershell`, `daemon` + `AllScreens`, `exclusive_zone = -1`,
+  `events_transparent = true`), PNG/JPEG in `fill`/`fit`/`stretch` modes or a
+  solid color from `[wallpaper]`; hot reload of `config.toml` + `SIGUSR1`; if
+  image loading fails, the color is drawn and an error is logged; verified in a live
+  labwc session (wallpaper visible through the transparent `Bottom` desktop layer).
+- Desktop (`lumen-desktop`): a transparent `Layer::Bottom` on `layershellev`
+  with its own `wl_shm` `Argb8888` buffers (Iced/softbuffer only provides
+  XRGB8888 and covered the wallpaper with black), rendering with `tiny-skia` + `resvg`/`usvg` + `cosmic-text`;
+  a column grid of `.desktop` icons from `XDG_DESKTOP_DIR` (fallback `~/Desktop`),
+  icons without a permanent frame, blue hover and selection, labels truncated to
+  24 characters, icon and label caches per scale. Input region — the whole layer
+  surface: left click on an empty area starts a rubber-band selection (intersected icons
+  are highlighted while dragging), Ctrl+click adds/removes an icon; right click
+  opens its own desktop and icon menus in the ARGB buffer (light background,
+  hover, separators). Double click (`< 400 ms`) launches an application via
+  `lumen-apps::desktop`; dragging (8 px threshold) moves individual icons
+  and groups on the grid, saving positions in `desktop.toml`; dropping over the panel
+  (6 px) adds a `PinnedApp` to `pinned.toml` without duplicates; the panel picks up
+  the pin via inotify (`PinnedChanged`) without a restart. Hot reload of
+  the catalog and config + `SIGUSR1`; verified in a live labwc session (9 icons,
+  dragging `btop++` onto the panel → `btop` appeared in the panel, moving icons,
+  rubber-band selection, menu and unpin/hot reload).
+- Launcher scrolling: the app list and tile grid are rendered via a
+  custom `ScrollClip` widget with real viewport clipping
+  (`renderer.with_layer`), so the last list item at maximum scroll is fully
+  visible and does not go under the panel; the tile area scrolls
+  pixel by pixel. The wheel and keyboard smoothly move the position toward the target
+  (exponential smoothing, `SCROLL_STIFFNESS = 18`); continuous pixel events
+  and discrete line events are separated (`WheelPixels`/`WheelLines`), paired events
+  from a single notch are deduplicated, and the scrollbar thumb and track also smoothly
+  move the tile position. During scrolling `ScrollClip` merges damage
+  into a single viewport rectangle; rail icons are drawn via `canvas::Cache`,
+  the scrollbar and frame are quads. A 16 ms frame subscription is enabled only
+  during animation and disabled at rest (idle CPU stays low).
+  On opening, the menu smoothly grows from the bottom: the surface starts at 615 px
+  height and grows to 639 px via `SizeChange` (`ease_out_cubic`, 180 ms), while
+  the full 700 px content is clipped by `ScrollClip`, so no black bar is visible
+  under the menu. In an open folder, the trash button next to the name removes
+  the folder from the layout (apps remain in the catalog); deleting the last record
+  resets `launcher-tiles.toml` and returns to automatic tiles.
+  The `[ui] animations = false` switch disables launcher, panel and
+  desktop animations instantly, including on hot reload.
+- Launcher power menu: "Sleep", "Shut down" and "Restart"
+  are executed via `systemctl --no-block --no-ask-password suspend|poweroff|reboot`
+  (`loginctl` lacks these verbs), "Sign out" — `labwc --exit`. The command
+  runs off the UI thread, a launch error or non-zero exit code
+  is shown in the menu card and the menu stays open; the card appears with
+  a light slide and fade (`ease_out_cubic`, 140 ms) on the same conditional tick.
+- `lumen-session` holds a `flock` on `$XDG_STATE_HOME/lumen/session.lock`:
+  a second launch (for example, from a shortcut while the shell is already running) exits
+  quietly without starting a second panel; the lock is released by the kernel on exit.
+- A desktop shortcut `~/Desktop/lumen.desktop` was created for the user
+  ("Lumen", icon `assets/logo/lumen-mark.png`) launching
+  `~/lumen-de/target/release/lumen-session`; verified in a nested headless
+  labwc: a double click starts the session (panel/wallpaper/desktop), a second
+  launch is blocked by `flock`.
+- System widgets verified in headless labwc with real services: UPower
+  (`DisplayDevice`: 97%, charging), NetworkManager (Wi-Fi, signal strength) and
+  PipeWire (`wpctl`, 43%, updates via `pactl subscribe`) — the tray on the right
+  shows Wi-Fi, volume with percentage and battery with percentage icons; while charging
+  on battery, a green bolt is centered, slightly extending beyond the outline. The
+  `[panel.widgets]` zones work: by default the clock is on the right (Windows 10 look), hot reload
+  with `center = ["clock"]` moves the clock to the center, widget order comes from
+  the config, unknown names are skipped.
+- MPRIS "now playing" indicator: a background `lumen-mpris` thread on `zbus`
+  listens for `NameOwnerChanged` and `PropertiesChanged` (`org.mpris.MediaPlayer2.Player`),
+  reads `PlaybackStatus`, `Metadata`, `Identity`; the active player is selected
+  by the rule `Playing` > `Paused`, then by update freshness, then by bus
+  name. The `mpris` widget (by default the first on the right) shows a note icon and
+  the label `Artist — Title` (truncated to 24 characters, fixed width 170 px),
+  dimmed when paused, hidden when `Stopped` or no player is present; a click sends
+  `PlayPause` to the active player. Verified in a live labwc session with a fake
+  MPRIS player: appearance, status change via `PropertiesChanged` and via click,
+  pause, hiding on `Stopped`, disappearance when the player exits.
+
+## Phase 1 Measurements (release, nested/headless labwc)
+
+| Metric | Value | Target |
+|---|---:|---:|
+| Panel RSS (idle) | 8.6–8.9 MB (VmHWM 11.6–11.8 MB) | ≤ 40 MB |
+| Panel idle CPU (5 s) | 0.00% | ~0% |
+| First frame (`first view after`) | 5.8–6.1 ms | < 300 ms |
+| Panel RSS with tasks (idle, 2 outputs, scale 1.5) | ≈ 8.8 MB | ≤ 40 MB |
+| `lumen-panel` release binary size | ≈ 5.2 MB (with widgets and `zbus`; was 4.1 MB) | — |
+| `lumen-session` release binary size | ≈ 436 KB | — |
+
+30-minute soak (2 outputs, scale 1.5, headless labwc, polling once per minute):
+1803 s, panel alive; RSS start 9.0 MB, peak 9.3 MB, after ~6 min plateau 5.6–6.5 MB
+with no growth until the end, VmHWM 11.4 MB unchanged, CPU 35 ticks over 1803 s ≈ 0.02%.
+Details are in `HANDOFF.local.md` and the journal below.
+
+Measurements after adding widgets (release, headless 1 output, real services):
+RSS ≈ 9.6 MB (VmHWM 12.8 MB), idle ≈ 0% CPU; release `lumen-panel` ≈ 5.2 MB
+(growth due to `zbus`).
+
+Measurements after adding application icons and the green bolt (2026-12-30,
+release in a real labwc session): RSS ≈ 12.7 MB, release `lumen-panel` ≈ 6.6 MB
+(`svg`/`image-without-codecs` and `image` with PNG support were added for application icons);
+tests — 42.
+
+Measurements after the MPRIS indicator (2026-12-30, release in a real labwc session):
+RSS ≈ 11.0 MB at idle (≈ 12.9 MB with an active test player), VmHWM ≈ 15.1 MB,
+the `lumen-mpris` thread sleeps in D-Bus await, idle CPU ≈ 0% (1 tick per 10 s);
+release `lumen-panel` ≈ 6.8 MiB; tests — 88.
+
+Phase 3 measurements (2026-12-31, release):
+- `lumen-launcher` in headless labwc (1280×720): VmRSS ≈ 21.3 MB (VmHWM ≈ 24.6 MB),
+  transparent `--backdrop` helper ≈ 6.7 MB; total ≈ 28.0 MB. At 1920×1080
+  the backdrop buffer is ≈ 4.6 MB larger, the launcher RSS itself does not change.
+- 600 `.desktop` files: catalog load 9.36 ms, average search time 0.46 ms
+  (`search::rank` with fuzzy), so results fit in < 10 ms (target < 100 ms).
+- `lumen-launcher` release binary size ≈ 5.9 MiB; tests — 119.
+
+## Current Component State
+
+| Component | State |
+|---|---|
+| `lumen-common` | XDG paths (`LumenPaths`), including `state_home`/`state_dir`/`session_log()`, constants, `banner()`, helpers; shared `motion` module (`FRAME_INTERVAL`, `ease_out_cubic`, `Fade`) |
+| `lumen-config` | `Config`, `PanelConfig`, `PanelPosition`, `WidgetsConfig`, `ClockConfig`, `UiConfig` (`[ui] animations`), `WallpaperConfig`/`WallpaperMode`, `Rgb`; TOML loading with a 256 KiB limit, errors without panics |
+| `lumen-apps` | shared application code: `.desktop` (`load_file`, `XDG_DESKTOP_DIR`, launching), theme icons, `PinnedStore` (`pinned.toml`) |
+| `lumen-ctl` | `doctor`, `version`, `help`; output in `[ok]` / `[--]` / `[!!]` style |
+| `lumen-panel` | Windows 10-style layer-shell panel (Lumen mark, clock/date, tasks with application icons for the active workspace only, task context menu "Minimize/Maximize/Restore/Close" and app pinning in `pinned.toml` with hot reload, dragging pinned and running buttons to reorder, workspaces, network/volume/battery with a green bolt while charging, MPRIS "now playing" indicator with `PlayPause` on click, `[panel.widgets]` zones, smooth hover transitions with a conditional 16 ms tick and disabling via `[ui] animations`), a panel on each output (`daemon` + `StartMode::AllScreens`), fractional scale, `--config`/`--check-config`, inotify hot reload + `SIGUSR1`, `lumen-launcher` on click with a reaper thread, `wlr-foreign-toplevel-management` tasks (click — activate/minimize), `ext-workspace-v1` workspaces (click — switch), status via UPower/NetworkManager/PipeWire (`zbus`, `wpctl`/`pactl`), MPRIS via `zbus` |
+| `lumen-wallpaper` | wallpaper on `Layer::Background` of each output: PNG/JPEG (fill/fit/stretch) or color from `[wallpaper]`, hot reload + `SIGUSR1`, click-through, fallback to color on image error |
+| `lumen-desktop` | `.desktop` icons from `XDG_DESKTOP_DIR` on a transparent `Layer::Bottom` (ARGB8888 via `layershellev`), column grid, hover/selection with smooth fade, double click — launch, dragging icons and groups with `desktop.toml`, drag to panel — pinning in `pinned.toml`, rubber-band selection with live preview, own desktop and icon menus appearing over 120 ms (4 px slide and fade) with a conditional condvar ticker, hot reload + `SIGUSR1`, animation disable via `[ui] animations` |
+| `lumen-launcher` | Windows 10 "Start" menu (656×639, 48 px rail, search, alphabetical list with sections, 3×6 medium tile grid from pinned/favorites/recent with an 8 px gap to the right of the third column, folders and `launcher-tiles.toml`, drag&drop from list and tiles, reordering and extracting apps in an open folder, inline folder renaming, trash button to delete the open folder with a return to automatic tiles after deleting the last record, separate scrollbar and wheel over tiles with line/pixel event deduplication, smooth list and tile scrolling with real viewport clipping and merged damage, opening by growing the layer-surface without a black bar, built-in power menu with a light appearance animation, `systemctl` commands and error display, hover/selection), `.desktop` catalog from XDG with `NoDisplay`/`Hidden`/`OnlyShowIn`/`NotShowIn` and localization, fuzzy search with 55 ms debounce, launch history, `--dmenu`/`--query`/`--check-config`, `KeyboardInteractivity::Exclusive`, transparent ARGB8888 backdrop on `Layer::Top` for outside clicks, single-instance socket toggle at `$XDG_RUNTIME_DIR/lumen-launcher.sock` |
+| `lumen-notifyd` | stub, Phase 4 |
+| `lumen-osd` | stub, Phase 4 |
+| `lumen-settings` | stub, Phase 6 |
+| `lumen-session` | launches `lumen-panel`, `lumen-wallpaper` and `lumen-desktop` (optional missing ones are skipped), log in `~/.local/state/lumen/session.log`, independent backoff 1→30 s per component, shared `SIGTERM`/`SIGINT`, second-instance protection via `flock` (`$XDG_STATE_HOME/lumen/session.lock`), `--panel`/`--wallpaper`/`--desktop`/`--log` |
+
+## Verification on the Development Machine
+
+- Distribution: Arch Linux.
+- `labwc 0.20.3` is installed (built with `+xwayland`, `+nls`, `+rsvg`, `+libsfdo`, wlroots 0.20.3).
+- The user is currently working in a clean labwc session (`labwc` without LXQt);
+  panel tests were run in a **nested/headless** labwc with isolated
+  `XDG_RUNTIME_DIR`/`XDG_CONFIG_HOME`/`XDG_STATE_HOME`; at the user's request
+  the panel was also run in their session (`/tmp/opencode/lumen-live/config.toml`)
+  and checked via a `grim` screenshot. In `~/.config/labwc/rc.xml`, at the user's explicit
+  request, the `W` binding was changed to `lumen-launcher` and `W-space` was added
+  (backup `rc.xml.bak-lumen`); the config was reloaded by labwc via SIGHUP/`--reconfigure`;
+  other user configs were not changed, and `scripts/install-session.sh`
+  was not run.
+- `~/.config/labwc/` contains user configs (`rc.xml`, `menu.xml`,
+  `autostart`, `environment`, `themerc`, `themerc-override`).
+- `~/.config/lumen/` contains `desktop.toml` and `pinned.toml` (not modified).
+- The release launcher binary is installed at `~/.local/bin/lumen-launcher`.
+
+## Next Steps
+
+1. Phase 4: `lumen-notifyd` (`org.freedesktop.Notifications`) and `lumen-osd`.
+2. The user should check in a live session: typing in the search field (IME has not
+   been tested yet); opening via Super/"Start" click, folder trash, smooth panel/desktop
+   transitions and `[ui] animations = false`; bindings have been reloaded by labwc.
+3. `lumen-session`: add the remaining components (notifyd, etc.) as they become ready,
+   D-Bus activation and systemd units — in Phase 6.
+
+## Accepted Decisions
+
+- **labwc remains the compositor.** We are not writing our own compositor; when IPC is
+  insufficient — standard protocols/actions first, then upstream discussion.
+- **One crate = one binary.** Shared code — in `lumen-common`, `lumen-config`,
+  `lumen-apps`; later `lumen-theme` / `lumen-ipc`.
+- **Wallpaper and desktop are dedicated layer-shell services.** `lumen-wallpaper`
+  on Iced (`Layer::Background`), `lumen-desktop` on `layershellev` with its own
+  ARGB8888 buffers (Iced/softbuffer only provides XRGB8888). `swaybg` is not needed.
+- **UI stack is fixed:** Iced 0.14 + `iced_layershell` 0.19.1 + `tiny-skia`
+  (features `tiny-skia`, `crisp`, `smol`, `wayland`; `smol` executor; clipboard disabled).
+  GTK4 + Relm4 + `gtk4-layer-shell` remains a fallback for the launcher/settings
+  if Iced hits IME or tray limitations.
+- **UI animations are a shared `lumen_common::motion` layer:** `Fade` and
+  `ease_out_cubic` are used by the panel, desktop and launcher; frames
+  are requested only during a transition, and `[ui] animations = false` instantly
+  disables transitions and does not start tickers.
+- **Panel appearance is the Windows 10 taskbar:** a flat dark `#202020` bar
+  40 px high without rounding or shadow, a "Start" button with the Lumen mark
+  (a stylized `L` in `accent` color) on the left,
+  two-line clock and date (12 px) in the tray on the right. Configurable via `[panel]`.
+- **Configs:** `~/.config/lumen/config.toml` for Lumen (serde + toml, unknown keys
+  ignored, 256 KiB limit, hot reload via inotify + `SIGUSR1`), `~/.config/labwc/*`
+  for labwc, theme — `~/.local/share/themes/Lumen/labwc/themerc`.
+- **Public documentation:** Russian, restrained technical style;
+  local notes and machine-dependent context — in gitignored files
+  (`*.local.md`).
+
+## Changelog
+
+### 2026-12-29 — Phase 0 complete
+
+- Created Cargo workspace (edition 2024, MSRV 1.85), 8 crates.
+- Added `lumen-common` and `lumen-ctl` (`doctor`/`version`/`help`).
+- Added starter labwc configs, Lumen theme (Catppuccin Mocha),
+  example `config.toml`.
+- Added scripts `bootstrap.sh`, `check.sh`, `doctor.sh`, `install-session.sh`.
+- Configured CI (fmt + clippy + test + release build), MIT license, `.gitignore`.
+- Initialized git, created public repository `mars74da4p/lumen-de`.
+
+### 2026-12-29 — documentation cleanup
+
+- Removed draft notes and extra documents from the public repository.
+- Rewrote README and ROADMAP in a restrained technical style.
+- `lumen-ctl doctor` switched to `[ok]` / `[--]` / `[!!]` statuses.
+- Rewrote git history into a single clean commit `08df91f`
+  (`chore: initialize Lumen workspace`).
+
+### 2026-12-29 — status journal added
+
+- Added `docs/STATUS.md` (this file) and the rule to update it after each phase.
+- Moved local assistant context to `HANDOFF.local.md` (in `.gitignore`).
+
+### 2026-12-29 — GUIDE.txt added
+
+- Added `GUIDE.txt` to the project root — a practical guide to developing
+  and testing Lumen (build, workflow, nested labwc, debugging, checklists).
+- Added a link to the guide in `README.md`.
+
+### 2026-12-29 — Phase 1: Panel POC (Windows 10 style)
+
+- Added library crate `lumen-config` (serde + toml): `Config`, `PanelConfig`,
+  `PanelPosition`, `WidgetsConfig`, `ClockConfig` (`format`, `date_format`,
+  `tooltip_format`), `Rgb` (`#rrggbb`/`#rgb`), errors without panics, 256 KiB limit,
+  6 unit tests.
+- `lumen-common`: `LumenPaths` gained `state_home`, `state_dir`, `session_log()`.
+- `lumen-panel` implemented on Iced 0.14 + `iced_layershell` 0.19.1 + `tiny-skia` + `smol`:
+  - layer-shell surface: anchor bottom/top + left/right, `size=(0,height)`,
+    `exclusive_zone=height`, `KeyboardInteractivity::None`, `StartMode::Active`;
+  - Windows 10-style appearance: flat dark 40 px bar, "Start" button with the
+    Lumen mark on the left, two-line clock and date on the right; hover/pressed highlight;
+  - clock: updates on the minute boundary (`smol::Timer`), fallback to `%H:%M`/`%d.%m.%Y`
+    for an empty/invalid format;
+  - config hot reload: inotify watcher in a separate thread (150 ms debounce, watches
+    the directory or the nearest existing ancestor) + `SIGUSR1`; parse errors
+    are logged and the previous config is kept; height/position/margin changes are applied
+    via `AnchorSizeChange`/`MarginChange`/`ExclusiveZoneChange`;
+  - the "Start" button launches `lumen-launcher` via `Command::new`; the child process
+    is reaped by a separate thread (`child.wait()`) so no zombies are left;
+  - CLI: `--version`, `--help`, `--config <PATH>`, `--check-config`; first-frame log
+    `[lumen-panel] first view after … ms`.
+- `lumen-session` v0: CLI `--panel`/`--log`/`--version`/`--help`; launches the panel
+  (sibling of `current_exe`, then `PATH`), log in `~/.local/state/lumen/session.log`
+  (panel stdout/stderr goes there too), backoff 1→2→4→8→16→30 s with reset after 30 s
+  of stable operation, `SIGTERM`/`SIGINT` with graceful panel shutdown (2 s, then
+  `SIGKILL`).
+- Updated the example `configs/lumen/config.toml` for the Windows 10 palette and `date_format`.
+- Tests: 24 (2 + 6 + 10 + 6); `./scripts/check.sh` and release build are green.
+- Verified in nested labwc (X11 backend, pixman, isolated XDG directories):
+  - release panel: RSS 8.6–8.9 MB, VmHWM 11.6–11.8 MB, idle CPU 0.00% over 5 s,
+    first frame 5.8–6.1 ms;
+  - color hot reload (`#202020` → `#7a1f9e`) and `SIGUSR1` — work, appearance confirmed
+    by screenshots; an invalid color is logged and the old config is kept;
+  - `kill -9` of the panel → `lumen-session` restarts it after 1 s (new PID);
+  - session `SIGTERM` → panel stopped, session exited;
+  - backoff on a script failing with exit code 3: 1, 2, 4, 8 s.
+- Open: multi-output/fractional scale, 30-minute soak, checking the "Start" button
+  with a real click.
+
+### 2026-12-29 — Lumen mark in the "Start" button
+
+- Added a custom Lumen mark: a stylized `L` with a diagonal cut
+  (light ray), a single closed contour, `viewBox="0 0 24 24"`.
+  Files: `assets/logo/lumen-mark.svg` (accent `#0078d7`),
+  `assets/logo/lumen-mark-white.svg`, `assets/logo/lumen-mark.png` (512×512),
+  geometry description — `assets/logo/README.md`.
+- In the panel the mark is drawn via `iced` canvas (`crates/lumen-panel/src/logo.rs`,
+  `LumenMark`, 24 px, color `[panel] accent`) instead of a 2×2 grid.
+  Added the `canvas` feature to `crates/lumen-panel/Cargo.toml`.
+- The logo is aligned to the vertical center of the button and panel: in a 1920×1080
+  screenshot the panel occupies y 1008–1047 (center 1027.5), the mark — y 1019–1036
+  (center 1027.5), with 11 px padding top and bottom.
+- Tests: 25 (2 + 6 + 11 + 6); `./scripts/check.sh` and release build are green.
+- Added the Lumen mark to `README.md`, updated `GUIDE.txt`, `ROADMAP.md`,
+  `docs/ARCHITECTURE.md`.
+
+### 2026-12-29 — CI after Phase 1
+
+- Added installation of `libwayland-dev` and `libxkbcommon-dev` to
+  `.github/workflows/ci.yml`: without them `smithay-client-toolkit` cannot find
+  `xkbcommon.pc` on `ubuntu-latest`.
+- Run `52548970926` (`80d336d`) — success; run `52549730903` (`6d9b9d8`) — success;
+  run `52552272727` (`5d9809f`, Lumen mark) — success.
+
+### 2026-12-29 — multi-output, fractional scale and Phase 2 tasks
+
+- Switched `lumen-panel` from `iced_layershell::application` to `daemon` +
+  `StartMode::AllScreens`: a layer-surface is created on each output (and on new
+  ones when connected). `Message` is marked `#[to_layer_message(multi)]`, window ids
+  are collected via `iced::event::listen_with` (`Opened`/`Closed`), and
+  `AnchorSizeChange`/`MarginChange`/`ExclusiveZoneChange` are sent to every window
+  on hot reload.
+- Added `crates/lumen-panel/src/tasks.rs`: a separate Wayland connection in a
+  background thread (calloop + `calloop-wayland-source`), `wlr-foreign-toplevel-management`
+  (title, app_id, state active/minimized/maximized/fullscreen, close).
+  Task click: an active task is minimized (`set_minimized`), a minimized or
+  inactive one is restored and activated (`unset_minimized` + `activate`).
+  If the protocol is unavailable, the panel runs without tasks and writes one line to the log.
+- In the panel, tasks are drawn Windows 10 style: a 180 px button, label truncated
+  to 22 characters with an ellipsis, active — highlight and blue underline,
+  minimized — dimmed text. Removed the duplicate `.on_press` on "Start".
+- Direct `lumen-panel` dependencies: `wayland-client 0.31`,
+  `wayland-protocols-wlr 0.3` (feature `client`), `calloop 0.14`,
+  `calloop-wayland-source 0.4` — all were already in the tree via `iced_layershell`.
+- Checks in headless labwc (isolated XDG directories):
+  - 2 outputs (`WLR_HEADLESS_OUTPUTS=2`): two layer-surfaces, height hot reload
+    40 → 48 changes both panels (48 px each);
+  - fractional scaling 1.5 (helper via `zwlr_output_manager_v1` outside the repo):
+    a 40 logical px panel → 59 physical px, after reload 48 logical → 71 px,
+    the Lumen mark scales with the panel;
+  - tasks: `qterminal` appears in the panel, a second window adds a second button,
+    closing removes the button; the virtual pointer (`wlr-virtual-pointer`) clicks to
+    minimize the active task (the bar disappears) and restore it;
+    clicking "Start" launches `lumen-launcher` without zombie processes.
+- Tests: 29 (3 + 6 + 14 + 6); `./scripts/check.sh` and release build are green.
+- Started a 30-minute soak (2 outputs, scale 1.5, RSS/CPU polling once per minute);
+  start: RSS 9.0 MB, VmHWM 11.4 MB. The result is recorded after completion.
+- Updated `ROADMAP.md`, `docs/ARCHITECTURE.md`, `README.md`.
+
+### 2026-12-29 — workspaces (ext-workspace-v1)
+
+- Added `crates/lumen-panel/src/workspaces.rs`: a separate background thread with its own
+  Wayland connection (calloop), `ext_workspace_manager_v1` (wayland-protocols 0.32,
+  features `client`, `staging` — added to `Cargo.toml`); tracks id/name/state/
+  capabilities/removed, a `Vec<WorkspaceInfo>` snapshot goes to the UI via `smol::channel`,
+  a click sends `Command::Activate(id)` → `handle.activate()` + `manager.commit()`.
+- In the panel (on the left, after "Start") — workspace buttons 28 px wide: number
+  (1–4) or short name (≤ 3 characters), active workspace highlighted and underlined
+  with a blue bar, urgent — accent text color, hidden — dimmed.
+  If the protocol is unavailable, the panel runs without a pager.
+- Added 4 workspaces to `configs/labwc/rc.xml` (`<desktops number="4" />`).
+- Verified in headless labwc: 4 buttons 1–4, clicking button 2 switches workspace
+  (confirmed by an `ext-workspace-v1` client: state=active on "Workspace 2",
+  the underline moves to x 84–111).
+- Tests: 32 (3 + 6 + 17 + 6); `./scripts/check.sh` is green.
+- Updated `ROADMAP.md`, `docs/ARCHITECTURE.md`, `README.md`, `GUIDE.txt`.
+- 2026-12-30 (later): fixed slots for battery/volume percentages and
+  transparent fill of the full canvas for correct damage when icons shift;
+  verified via a `grim` screenshot (97% — no stray pixels near Wi-Fi).
+
+### 2026-12-29 — battery, sound, network and widget zones
+
+- Added `crates/lumen-panel/src/status.rs`: three background threads — battery
+  (UPower `DisplayDevice`: `IsPresent`, `Percentage`, `State`, `PropertiesChanged`
+  events via `zbus` system bus), network (NetworkManager: `State`,
+  `GetDevices`, device type and Wi-Fi signal strength via `Device.Wireless` /
+  `AccessPoint.Strength`), sound (`wpctl get-volume @DEFAULT_AUDIO_SINK@` +
+  `pactl subscribe` for events; the child `pactl` receives `PR_SET_PDEATHSIG`
+  and does not remain after the panel exits). Snapshots go to the UI over a single channel
+  `StatusUpdate`; when a service is unavailable, the corresponding widget is hidden
+  and one `unavailable` line is written to the log.
+- Added `crates/lumen-panel/src/icons.rs`: 16×16 canvas icons —
+  a battery filled by percentage, a speaker (waves or a cross when muted),
+  Wi-Fi (three constant-size arcs, outer ones dimmed by signal strength) /
+  Ethernet monitor.
+- In `app.rs` the panel layout switched to `[panel.widgets]` zones
+  `left`/`center`/`right`: widgets `launcher`, `workspaces`, `tasks`, `network`,
+  `volume`, `battery`, `clock`; unknown names are skipped. Defaults in
+  `lumen-config` and `configs/lumen/config.toml` match Windows 10:
+  `left = ["launcher", "workspaces", "tasks"]`, `center = []`,
+  `right = ["network", "volume", "battery", "clock"]`.
+- `lumen-panel` dependencies: `zbus ~5.13` (5.13.x branch — MSRV Rust 1.85,
+  same as the workspace; 6.x requires 1.89), `libc 0.2`.
+- Verified in headless labwc: the tray shows Wi-Fi, volume 43% and battery
+  97% (charging); hot reload `center = ["clock"]`, `right = ["battery", "volume"]`
+  rebuilds the panel without a restart. Release `lumen-panel` ≈ 5.2 MB.
+- Resources: RSS ≈ 9.6 MB, HWM ≈ 12.8 MB, idle ≈ 0% CPU; degradation without
+  services verified (widgets hidden, one `unavailable` line in the log).
+- Fixed a hot reload loop in `watch.rs` (ignore `EventKind::Access`, filter by
+  `config.toml`/the `lumen` directory), +2 tests.
+- Tests: 38 (3 + 6 + 23 + 6); `./scripts/check.sh` is green.
+- Updated `ROADMAP.md`, `docs/ARCHITECTURE.md`, `README.md`, `GUIDE.txt`.
+
+### 2026-12-29 — 30-minute soak result (Phase 1)
+
+- Run: `/tmp/opencode/soak.sh 1800`, headless labwc, 2 outputs, fractional scale 1.5,
+  RSS/CPU polling once per minute; duration 1803 s, `panel_alive=yes`.
+- RSS: start 9020 KB, peak 9284 KB (VmHWM 11428 KB), dropped to 5584 KB by ~minute 6,
+  then plateau 5584–6492 KB until the end; no memory growth.
+- CPU: 35 ticks (utime+stime) over 1803 s ≈ 0.02% of one core.
+- Result: Phase 1 closed; soak checkboxes marked in `ROADMAP.md`/`GUIDE.txt`/`README.md`.
+
+### 2026-12-30 — application icons, divider, battery bolt and workspaces
+
+- Added `crates/lumen-panel/src/app_icons.rs`: task icon resolver by
+  `app_id` → `.desktop` (`Icon=`, `StartupWMClass`) → icon theme (`Papirus-Dark`
+  from `~/.config/gtk-3.0/settings.ini`, `Inherits`, fallback), SVG and PNG; paths
+  cached in `Panel.app_icons`. Added `iced` features `svg` and `image-without-codecs`
+  and dependency `image 0.25` (PNG only) to `Cargo.toml`.
+- Task button: 200 px, 16 px icon + label up to 20 characters with `…`; if the icon
+  is not found — canvas placeholder `AppPlaceholder` (window outline).
+- Workspaces are separated from tasks by a 1×18 px vertical line (alpha 0.18);
+  a workspace button no longer has a permanent background — background only on hover,
+  the active workspace is underlined by a 2 px white bar, the number is centered in the cell.
+- The battery shows a green bolt in the center, slightly beyond the outline, while
+  a charger is connected (`BatteryState::Charging | Full`; no bolt on `Discharging`,
+  including at 100% without power), with a dark outline for readability over
+  the white fill; `StatusIcon` receives the panel background color, added test
+  `plugged_in_states_show_bolt`.
+- Fixed battery updates: UPower `DisplayDevice` does not always send
+  `PropertiesChanged` on state changes (the panel could get stuck on an old
+  `Full`/`Discharging`), so `battery_loop` re-reads `IsPresent`,
+  `Percentage`, `State` every 2 s; on error the widget is hidden and
+  `battery unavailable` is logged (once until recovery).
+- Removed tray jitter when the number of digits changes: battery percentage occupies
+  a fixed-width slot (`BATTERY_LABEL_WIDTH = 32`, fits `100%`), volume percentage —
+  `VOLUME_LABEL_WIDTH = 25` (fits `99%`). Wi-Fi, volume and battery icons
+  no longer shift on transitions `100%` ↔ `99%` and `28%` ↔ `9%`.
+- Eliminated stray pixels and icon clipping when canvases shift: added a transparent
+  fill of the full canvas rectangle to `StatusIcon::draw` and `AppPlaceholder::draw`.
+  Iced damage tracking for strokes uses path bounds without stroke width, so when an
+  icon shifted, an arc edge remained at the old position; now damage includes both
+  old and new bounds in full.
+- Redrew the Wi-Fi icon: always three constant-size arcs (2.5/4.55/6.6 in a 16×16 grid,
+  center `(8, 11.2)`), on weak signal the outer arcs are dimmed (alpha 0.35) rather than
+  disappearing. The icon became wider (11 px instead of 9) and is vertically aligned
+  with volume and battery (y 1056–1064 vs 1055–1064 for neighbors in the `grim` screenshot).
+- Added a "Show desktop" button in Windows 10 style:
+  a 12 px vertical bar across the full panel height at the right edge. Initially
+  it was 12% darker than the background, then became the Lumen mark color (`accent`),
+  and at the user's request — slimmer and slightly darker: `accent * 0.85` (`#0066b7`;
+  in the `grim` screenshot the bar pixel is `(0, 102, 183)` while the logo is `(0, 120, 215)`);
+  hover/pressed lighten by 0.06/0.12. The right tray zone is extended to the edge
+  (`padding [0, 0]` on `right_slot`, the clock keeps its own 12 px padding). A click minimizes
+  all visible windows (`set_minimized`), a second click restores only those minimized
+  by this action (`show_desktop_saved` in `tasks.rs`); selecting a task in the panel
+  ends the mode, closed windows are removed from the list. Verified in a live session:
+  the virtual pointer clicks the bar at (1908, 1060) — qterminal minimizes (the desktop
+  is black), a second click brings the window back.
+- Verified in a real labwc session via `grim` screenshots (the panel was run with
+  `/tmp/opencode/lumen-live/config.toml`): the qterminal icon in the task, the
+  divider, the white bar under active workspace "1" centered in the cell, the green
+  bolt on the battery are visible; at 100% charging (`Full`, power connected)
+  the bolt is present, without power (`Discharging`) — not. At 97% (`Discharging`)
+  verified: Wi-Fi without artifacts, "97%" is not clipped and does not shift the tray. Log —
+  `/tmp/opencode/lumen-live/panel.log`.
+- Tests: 42 (3 + 6 + 27 + 6); `./scripts/check.sh` is green; release
+  `lumen-panel` ≈ 6.6 MB, RSS in a live session ≈ 12.7 MB.
+- Updated `ROADMAP.md`, `docs/ARCHITECTURE.md`, `README.md`, `GUIDE.txt`.
+
+### 2026-12-30 — task filtering by workspace and context menu
+
+- **Workspace filtering.** `wlr-foreign-toplevel-management` does not pass the window
+  workspace, and `ext-workspace-v1` reports only the active workspace
+  (checked against labwc 0.20.3 sources). Added a map
+  `task_workspaces: HashMap<u64, u64>` (task id → workspace id) to `Panel`: new tasks
+  are assigned to the current active workspace, on workspace change the active window is
+  reassigned after a 40 ms delay to the new active workspace (`ReconcileWorkspaces`,
+  the `workspace_sync_scheduled` flag prevents duplicate timers). Only windows of the
+  active workspace remain in the tasks zone (`task_on_active_workspace`); while there is no
+  workspace snapshot or assignment, tasks are not hidden. Heuristic limitation:
+  windows opened on other workspaces before the panel started, and windows moved
+  between workspaces without activation, may be identified incorrectly; omnipresent windows
+  are not tracked separately.
+- **Task context menu.** Right-clicking a task button opens an
+  `xdg_popup` via `iced_layershell` (`Message::OpenTaskMenu` +
+  `IcedNewPopupSettings`) anchored to the cursor position above the panel: for a
+  bottom panel `TopLeft`/`TopRight`, for a top panel — `BottomLeft`/`BottomRight`.
+  Items in Windows 10 style: "Minimize", "Maximize", "Restore",
+  "Close"; the set depends on window state (`task_menu_actions`: normal —
+  minimize/maximize/close, maximized — minimize/restore/close,
+  minimized — restore/maximize/close, minimized maximized —
+  restore/close). Item icons — canvas `MenuIcon` 12×12
+  (`icons.rs`); actions send `tasks.rs` commands `Minimize`, `Maximize`,
+  `Unmaximize`, `Close` (`unset_minimized`/`set_maximized`/`unset_maximized`/
+  `close`). The menu closes after an action, on a click on the panel outside the popup
+  (`PanelPointerPressed`), on a click outside the panel (compositor sends `popup_done`),
+  and when the task disappears.
+- Verified in a live labwc session (1920×1080, virtual pointer): the menu
+  opens above the task button at the cursor (anchor_rect `x=275` with cursor
+  `x=285`, popup 190×110), "Minimize" hides qterminal, "Restore"
+  brings it back, "Maximize" maximizes the window, "Restore" returns
+  it to normal size, "Close" sends `xdg_toplevel.close`; clicking the empty
+  panel and clicking a window close the menu. Switching to workspace 2 hides the
+  task from workspace 1; a new window on workspace 2 shows only there, returning to
+  workspace 1 again shows only the original window.
+- Tests: 45 (3 + 6 + 30 + 6); `./scripts/check.sh` is green.
+- Commit `6779ebc` (`feat(panel): filter tasks by workspace and add context menu`),
+  CI run `52728110193` — success (2m38s).
+- Updated `ROADMAP.md`, `docs/ARCHITECTURE.md`, `README.md`, `GUIDE.txt`.
+
+### 2026-12-30 — pinning applications to the taskbar
+
+- **Storage and `.desktop`.** Added `crates/lumen-panel/src/desktop.rs`
+  (reading `[Desktop Entry]` from XDG directories: `Type`, `Name`, `Exec`, `Icon`,
+  `StartupWMClass`, `Terminal`, `Path`, `Hidden`, `NoDisplay`; parsing `Exec=` with
+  quoting/escaping and field codes `%c`, `%k`, `%i`, `%f/%u/...`;
+  launching with `Terminal=true` via `$TERMINAL -e` or `qterminal`; a reaper thread
+  for the child process) and `crates/lumen-panel/src/pinned.rs` (`PinnedApp`
+  `{app_id, desktop_id, name}`, `PinnedStore` with `pinned.toml` next to the active
+  `config.toml`, atomic write via a temporary file, case-insensitive deduplication).
+  Added `serde` and `toml` to `lumen-panel/Cargo.toml`;
+  `app_icons.rs` switched to the shared `desktop.rs` (`resolve_with(app_id,
+  desktop_id)`).
+- **Pinned app UI.** The task context menu gained a "Pin to taskbar" item
+  (`MenuIconKind::Pin`); a pinned button has "Unpin from taskbar"
+  (`Unpin`), and an icon without windows has "Launch" (`Launch`) and
+  "Unpin from taskbar". Pinned apps are shown in the `tasks` zone
+  before regular tasks and remain visible on all workspaces. At rest
+  it is a 48 px icon-only button; when the app has windows on the active
+  workspace, it expands into a 200 px button with the icon and label of the active
+  (or first) window and a bottom bar (blue — active, dimmed — merely
+  running). Windows with the same `app_id`/`desktop_id` do not create separate buttons
+  (no duplicates). Multiple windows are grouped: clicking a group activates a window
+  or minimizes all windows in the group (`Command::ActivateGroup` in `tasks.rs`),
+  right click gives window items + "Close all windows" with multiple windows.
+- **Persistence and verification.** Verified in a live labwc session (release):
+  "Pin to taskbar" in the task menu (4 items, popup 190×144), `pinned.toml`
+  written; after minimizing the window the button keeps its label; when
+  switching to workspace 2 the pinned qterminal is shown only as a 48 px icon;
+  clicking the icon launches qterminal via `.desktop`, the button expands into
+  a 200 px button with a label without a duplicate; "Close" from the menu closes the window, the icon
+  returns to 48 px; the icon menu without windows — "Launch" / "Unpin from
+  taskbar"; after a panel restart the pin persists (`pinned.toml`
+  is read at startup); "Unpin from taskbar" returns the regular task button.
+  Test pins were removed after verification, `pinned.toml` in the test directory
+  deleted, the original qterminal window restored.
+- **Dragging from the desktop** will come later together with a dedicated wallpaper/desktop
+  service; the `PinnedStore` storage and `PinnedApp` format
+  are already designed for adding an app by `desktop_id`.
+- Tests: 55 (3 + 6 + 40 + 6); `./scripts/check.sh` is green. Release
+  `lumen-panel` ≈ 6.6 MB (6,968,520 bytes), RSS in a live session ≈ 12.9 MB.
+- Commit `4335214` (`feat(panel): pin applications to the taskbar`),
+  CI run `52731849644` — success (2m0s). The release panel was rebuilt and
+  restarted in the live session (`/tmp/opencode/lumen-live/panel.pid`, PID 21198
+  at the time of verification).
+- Updated `ROADMAP.md`, `docs/ARCHITECTURE.md`, `README.md`, `GUIDE.txt`.
+
+### 2026-12-30 — wallpaper, desktop, drag-to-pin and session supervisor
+
+- **Wallpaper (`lumen-wallpaper`).** New crate: Iced + `iced_layershell` (`daemon`,
+  `StartMode::AllScreens`), `Layer::Background`, full-anchor, `size = Some((0, 0))`,
+  `exclusive_zone = -1`, `keyboard_interactivity = None`, `events_transparent = true`.
+  `[wallpaper]` config in `lumen-config`: `WallpaperConfig { image, color, mode }`,
+  `WallpaperMode` (`fill`/`fit`/`stretch`); `image` supports `~` and a path
+  relative to the config directory; PNG/JPEG via `image`; on load failure
+  the color remains and an error is written to the log. Config hot reload (inotify,
+  `watch.rs`) + `SIGUSR1`. Tests: 7.
+- **Shared crate `lumen-apps`.** `desktop.rs`, `app_icons.rs`, `pinned.rs`
+  moved from `lumen-panel` and are used by the panel and desktop; added
+  `desktop::load_file(path)` and `desktop::user_desktop_dir()` (`XDG_DESKTOP_DIR` from
+  `user-dirs.dirs`, fallback `~/Desktop`), `app_icons::resolve_entry`. Tests: 14.
+- **Desktop (`lumen-desktop`).** New crate on `layershellev 0.19.1`:
+  `Layer::Bottom`, full-anchor, `size = Some((0, 0))`, `exclusive_zone = -1`,
+  `KeyboardInteractivity::None`, its own `wl_shm::Format::Argb8888` buffers
+  (`RequestBuffer` → `shm.create_pool`/`create_buffer`, pixel writes
+  via `write_all_at` BGRA). Rendering: `tiny-skia` (88×92 cells, hover, ghost,
+  blue bar when over the panel), `resvg`/`usvg` for SVG icons, `image` for
+  PNG, `cosmic-text` for labels (12 px, shadow, truncated to 24 characters) and
+  initials; icon and label caches per scale 1×/2×/3×. Input region via
+  `wl_compositor.create_region` only on cells, so clicks and right clicks
+  on empty space reach labwc. Double click (`< 400 ms`) launches
+  an app, drag (8 px threshold) when released over the panel (`panel.position`/
+  `height`/`margin` + 6 px) writes a `PinnedApp` to `pinned.toml` without duplicates.
+  Config and catalog hot reload + `SIGUSR1`. Tests: 7.
+- **Panel.** Watches `pinned.toml` via inotify (`Message::PinnedChanged` →
+  `reload_pinned`), pins from the desktop appear without a restart.
+  Tests: 28.
+- **`lumen-session`.** Supervisor extended to `lumen-panel`, `lumen-wallpaper`
+  and `lumen-desktop`; each component has its own failure counter and backoff
+  1→2→4→8→16→30 s (reset after 30 s of stable operation), missing
+  optional binaries are skipped with a log entry, children's stdout/stderr are
+  written to the same log; on `SIGTERM`/`SIGINT` all children receive `SIGTERM`,
+  and after 2 s the remaining ones are killed with `SIGKILL`. Flags `--panel`, `--wallpaper`,
+  `--desktop`, `--log`. Verified on stub scripts: kill -9 of the panel →
+  only it restarts after 1 s, the rest stay alive; SIGTERM to the supervisor
+  stops all. Tests: 8.
+- **Configs and utilities.** `configs/lumen/config.toml` — `[wallpaper]` section;
+  `configs/labwc/autostart` no longer uses `swaybg`, launches
+  `lumen-session`, fallback — `lumen-notifyd`/`lumen-wallpaper`/`lumen-desktop`/
+  `lumen-panel`; `lumen-ctl doctor` checks `lumen-wallpaper` and `lumen-desktop`,
+  `swaybg` removed.
+- **Live verification in a labwc session:** wallpaper visible through the transparent desktop
+  layer; 9 icons from `~/Desktop` with labels; right click on empty space
+  opens the labwc menu; dragging `btop++` onto the panel added `btop` to `pinned.toml`,
+  the release panel showed it among pinned apps; deleting the entry from
+  `pinned.toml` removed the button without a restart; double click and inotify addition
+  of a file verified in an isolated `XDG_CONFIG_HOME`. First-frame debug logs
+  removed.
+- Tests: 74 (14 + 3 + 7 + 7 + 28 + 8 + 7); `./scripts/check.sh` is green,
+  workspace release build is green.
+- Commits: `9c94080` (`feat(desktop): add wallpaper and desktop icon services`),
+  `171b156` (`feat(session): supervise panel, wallpaper and desktop`),
+  `d489a6c` (`docs: record wallpaper, desktop and session status`);
+  CI run `52739829722` — success.
+- Updated `ROADMAP.md`, `docs/ARCHITECTURE.md`, `README.md`, `GUIDE.txt`.
+
+### 2026-12-30 — Windows 10-style desktop polish
+
+- **Icons without a permanent frame.** At rest icons have no background or frame;
+  on hover — a translucent blue fill (`#0078d7`, alpha 45) and
+  a light blue frame, selected ones — a denser fill and bright frame
+  (`#82cdff`), dragged ones — a dimmed original and ghost icon.
+- **Moving icons.** The grid became column-based (as in Windows 10); positions
+  are stored in `desktop.toml` next to the active `config.toml`
+  (`[[icon]] desktop_id/column/row`, atomic write via `.desktop.toml.tmp`).
+  Drag with an 8 px threshold moves one or a group of selected icons with grid
+  snapping and displacement of an occupied cell; dropping on the panel still pins
+  the app in `pinned.toml`. "Sort icons" sorts by name and resets
+  saved positions. Loading is resilient to new files, duplicates and the cursor leaving
+  the grid.
+- **Full input surface and custom menus.** `lumen-desktop` no longer
+  hands the empty desktop to labwc: the input region is the whole layer surface,
+  clicks are handled in the service. Left click on empty space — rubber-band selection
+  (blue translucent frame), intersected icons are selected; a simple click
+  clears the selection; Ctrl+click adds/removes an icon when the compositor
+  delivers modifiers. Right click on empty space opens a custom Windows 10-style desktop
+  menu ("Refresh", "Sort icons", separator, "Open terminal"), right click on an icon — the app menu
+  ("Open" in bold, "Pin to taskbar" / "Unpin from taskbar",
+  "Open file location"). The menu is drawn directly into the layer's ARGB buffer: light background
+  `#f3f3f3`, frame, shadow, hover `#99d1ff`, separators; closed on item selection,
+  click outside the menu or a second right click. Added `serde` and `toml`
+  dependencies to `lumen-desktop` (for `desktop.toml`).
+- **Live verification in a labwc session (release, 1920×1080):** with the test config
+  `/tmp/opencode/lumen-live/config.toml` verified hover without a permanent frame,
+  both context menus and item hover, pinning Obsidian from the icon menu
+  (written to `pinned.toml`, the icon appeared on the panel), "Unpin from
+  taskbar" in the pinned icon menu, dragging `btop++` into a neighboring cell with a `desktop.toml`
+  entry, positions preserved after a `lumen-desktop` restart, rubber-band selection
+  of four icons. After verification test processes were stopped, the regular
+  `lumen-session` (panel, wallpaper, desktop) was restarted in the live
+  session with defaults; the user's terminal window was restored.
+- Tests: 81 (14 + 3 + 7 + 14 + 28 + 8 + 7); `./scripts/check.sh` is green,
+  `lumen-desktop` release build is green (≈ 4.0 MiB).
+- Commit `c537926` (`feat(desktop): polish icon selection, dragging and context menus`),
+  CI run `52744254649` — success (2m16s).
+- Updated `ROADMAP.md`, `docs/ARCHITECTURE.md`, `README.md`, `GUIDE.txt`.
+
+### 2026-12-30 — cursor reset when entering the desktop
+
+- **Bug:** after hovering a window edge, labwc set a resize cursor
+  (`↔`/`↕`), and when the pointer moved to the empty desktop it remained
+  resize arrows: the `lumen-desktop` layer did not request a cursor shape.
+- **Fix:** in `event_handler` on `DispatchMessage::MouseEnter`
+  return `ReturnData::RequestSetCursorShape(("default", pointer.clone()))`;
+  layershellev sends `wp_cursor_shape_device_v1.set_shape(default)` (or
+  a `wl_cursor` fallback) with the enter serial. Other events are handled
+  as before.
+- **Live verification:** `grim -c` at the terminal window edge — `↔` cursor
+  (`/tmp/opencode/cursor-edge2.png`), after moving the pointer to the desktop —
+  the normal arrow (`/tmp/opencode/cursor-desktop2.png`). The release binary
+  was rebuilt, `lumen-desktop` restarted by the supervisor (PID 57113), the user's
+  terminal window restored in maximized state.
+- Tests: 81; `./scripts/check.sh` is green.
+- Commit `ea8a71f` (`fix(desktop): reset pointer cursor on surface enter`),
+  CI run `52745181128` — success (2m16s).
+
+### 2026-12-30 — MPRIS indicator and live rubber-band selection
+
+- **MPRIS module (`crates/lumen-panel/src/mpris.rs`).** A separate background thread
+  `lumen-mpris` on `smol::block_on` and `zbus::Connection::session()`: subscription to
+  `NameOwnerChanged` (`DBusProxy::receive_name_owner_changed`) and a global
+  `MessageStream::for_match_rule` on `PropertiesChanged`
+  (`org.mpris.MediaPlayer2.Player`, path `/org/mpris/MediaPlayer2`), plus a panel command
+  channel; the three sources are combined via `smol::future::race`.
+  Player state is read via `GetAll`/`Get` (`PlaybackStatus`, `Metadata`
+  with `xesam:title`/`xesam:artist`, `Identity`). The active player is selected by the
+  rule `Playing` > `Paused`, then by freshness (`generation`), then
+  deterministically by `bus_name`; `Stopped` and empty metadata are hidden.
+  A click on the widget sends `PlayPause` to the active player via
+  `org.mpris.MediaPlayer2.Player`. An unavailable session bus or player only
+  disables the widget, the panel does not crash. No new dependencies.
+- **`mpris` widget.** Added first by default to `WidgetsConfig::right`
+  (before `network`), in `configs/lumen/config.toml` and in the defaults test; the note icon —
+  `IconKind::Media` (canvas 16×16). Label `Artist — Title` (fallback
+  to `Identity`), truncated by characters to 24 with an ellipsis, 170 px slot; during
+  playback the icon is accent-colored, when paused the label and icon are
+  dimmed; on `Stopped`/no player the widget takes no space.
+- **Live verification in labwc (release, 1920×1080).** A fake MPRIS player on
+  python-dbus (`org.mpris.MediaPlayer2.lumen_test`): the widget appeared with the label
+  "Lumen Test — Тестовая песня" (`/tmp/opencode/mpris-playing.png`), a click on the
+  widget switched the player to `Paused` and dimmed the label
+  (`/tmp/opencode/mpris-paused.png`), a second click returned to `Playing`;
+  an external `Pause` via D-Bus updated the panel via `PropertiesChanged`, `Stop`
+  hid the widget, restarting the player in `Paused` showed a dimmed widget,
+  the player exiting removed it. The `lumen-mpris` thread is visible in `/proc/<pid>/task`.
+- **Desktop.** `EmptyPress` stores `base_selection`; on pointer movement
+  `update_selection_preview` merges the base selection (accounting for Ctrl) with
+  the current frame and updates `selection_box` every frame, so icons
+  are selected while dragging the rubber band, not only on release
+  (test `live_selection_preview_merges_base_and_current_band`, 15 tests).
+  Verified in a live session with screenshots.
+- **Resources.** Release `lumen-panel` ≈ 6.8 MiB; panel RSS with `lumen-mpris`
+  ≈ 11.0 MB idle (≈ 12.9 MB with an active test player), VmHWM ≈ 15.1 MB,
+  idle CPU ≈ 0% (1 tick per 10 s), first frame 17.3 ms.
+- Tests: 88 (14 + 3 + 7 + 15 + 34 + 8 + 7); `./scripts/check.sh` is green.
+- Commits: `e07e7b2` (`feat(panel): add MPRIS now-playing indicator`),
+  `c3d4322` (`feat(desktop): preview rubber-band selection while dragging`).
+- Updated `ROADMAP.md` (Phase 2 closed), `docs/ARCHITECTURE.md`, `README.md`,
+  `GUIDE.txt`.
+
+### 2026-12-31 — Phase 3: Windows 10 "Start" menu-style launcher
+
+- **Catalog (`catalog.rs`).** Collection of `.desktop` from `$XDG_DATA_HOME/applications` and
+  each `$XDG_DATA_DIRS/applications` (depth up to 8, first directory priority preserves
+  shadowing `Hidden=true`), checks for `Type=Application`,
+  `NoDisplay`, `Hidden`, `OnlyShowIn`/`NotShowIn` against `XDG_CURRENT_DESKTOP` and
+  `XDG_SESSION_DESKTOP`, localization of `Name[locale]` via `LC_ALL`/`LC_MESSAGES`/
+  `LANG`/`LANGUAGE` (ru_RU → ru), deduplication by desktop id.
+- **Search and history (`search.rs`, `history.rs`).** Custom ranker:
+  prefix > substring > fuzzy subsequence, word boundaries and
+  contiguity, case-insensitive (including Cyrillic), a no-fuzzy mode from
+  config, `max_results` limit; empty query — pinned, then
+  recent/frequent, then alphabetical. History stores frequency, last launch
+  and a smoothed score in `launcher-history.toml` next to the active config
+  (atomic write), recorded after a successful launch.
+- **UI (`app.rs`, `icons.rs`).** Windows 10 20H2 "Start" menu: a
+  648×639 panel, dark background `#242424`, a 48 px left rail with canvas icons
+  (menu, account, documents, pictures, settings, power), a 296 px app column
+  with a 32 px search field and alphabetical sections `#`, A–Z, a 3×6 medium 96×96 tile
+  area (5×6 when the list is hidden); tile order —
+  pinned to taskbar → favorites on desktop (`desktop.toml`) →
+  recent/history → others. Hover/selection `#3c3c3c`/accent `#0078d4`,
+  Inter font, a manual visible-rows window with wheel scrolling and auto-scroll
+  to the selected item, selection shown only after navigation/query input.
+- **Opening, focus and closing.** `Layer::Overlay`, anchor bottom+left,
+  `size` 648×639, `margin.bottom = panel.height + panel.margin` (40 px above
+  the taskbar), `KeyboardInteractivity::Exclusive` — input works above
+  any window. Since iced/softbuffer only provides XRGB8888, for clicking outside
+  the panel an internal `--backdrop` mode was added: a transparent ARGB8888 `Layer::Top`
+  covering the whole output on `layershellev`, which on press sends
+  `dismiss` and exits when stdin closes together with the parent. Escape, a click outside
+  the panel, focus loss and a launch close the menu; a click on the panel does not
+  fall through into the backdrop. Single-instance socket `$XDG_RUNTIME_DIR/lumen-launcher.sock`:
+  a second launch (Super with the menu open) sends `toggle` and closes
+  the current menu without opening a duplicate; the socket is removed on exit.
+- **Launching and CLI.** `desktop::launch_with_terminal` (parsing `Exec`, field codes,
+  `Terminal=true`, `Path`, terminal from config / `$TERMINAL` / `qterminal`),
+  `--query <TEXT>`, `--dmenu` (lines from stdin), `--config`, `--check-config`,
+  `--version`, `--help`. `app_icons.rs`/`desktop.rs`/`lumen-config` extended
+  for the launcher (`LauncherConfig`, icon resolver, shared launching).
+- **Verification in nested headless labwc (isolated XDG, `vkbd`/`vptr`).**
+  The panel is at 648×639 at the bottom left above the 40 px taskbar; typing `f i r e`
+  filters the list and shows selection; Escape closes; a click outside the panel
+  closes the launcher and backdrop; a click on an empty panel area does not close;
+  clicking a tile launches an app and closes the menu; a second launch
+  closes the open menu; the socket and helper are removed after exit.
+- **Measurements (release).** Launcher VmRSS ≈ 21.3 MB (VmHWM ≈ 24.6 MB), backdrop
+  ≈ 6.7 MB; 600 `.desktop` files: load 9.36 ms, search 0.46 ms; release binary
+  ≈ 5.9 MiB; tests — 119; `./scripts/check.sh` is green.
+- **Delivery to the user.** Release installed to `~/.local/bin/lumen-launcher`;
+  in `~/.config/labwc/rc.xml` (backup `rc.xml.bak-lumen`) the `W` binding was changed from
+  LXQt fancymenu to `lumen-launcher`, `W-space` added; config reloaded by
+  labwc via `SIGHUP`. The panel "Start" button launches `lumen-launcher` from PATH.
+- **Commits:** `886f025` (`feat(launcher): add Windows 10 style Start menu`),
+  `f4e1785` (`docs: record Phase 3 completion and launcher status`); CI run
+  `52908227578` — success (fmt + clippy + test + release build).
+
+### 2026-12-31 — Phase 1–3 polish based on scenario UI tests
+
+- **Scenario UI tests (nested headless labwc, isolated XDG,
+  `vkbd`/`vptr` from `/tmp/opencode/lumen-tools`, outside the repo).**
+  - Panel and supervisor: `lumen-session` started `panel`/`wallpaper`/`desktop`
+    (panel first frame 5.5 ms); the `qterminal` window appeared in tasks,
+    the task context menu opened and "Pin to taskbar" wrote
+    `pinned.toml`, the pinned button launches/minimizes the app;
+    workspace switching via `ext-workspace-v1` works; hot reload of
+    `[panel]` (height/color) and `[wallpaper]` (image/color) applies without
+    a restart; `kill -9`/`SIGTERM` of a child restarts it after 1 s;
+    `SIGTERM` of the supervisor stops all components and exits without leftovers.
+  - Desktop: context menus for empty space and an icon, dragging
+    an icon to another column with `desktop.toml` saved, adding and removing
+    `.desktop` files is picked up by hot reload.
+  - Launcher: opening via `Super`, search and selection, Enter launches exactly one
+    process and writes one entry to `launcher-history.toml` (fixed double
+    Enter), Escape/outside click/Super toggle close the menu and remove
+    the backdrop, the collapsed tile list toggles on click, `--dmenu` selects
+    a line, the "Documents"/"Pictures" rail opens the XDG folder, and when it is
+    missing — `$HOME` (no `xdg-open` errors), a custom
+    `user-dirs.dirs` is respected.
+- **Fixes and improvements.**
+  - `lumen-launcher`: removed the duplicate `.on_submit` on the search field (Enter
+    is handled once in `window_event`); rail: "Home" opens the
+    home folder, "Power" launches `wlogout`/`lxqt-leave` with a fallback to
+    `labwc --exit` (previously no-ops), settings search expanded by id and
+    localized names (`Настройки`, `Параметры`, `Settings`, …).
+  - `lumen-apps`: XDG order `XDG_DATA_HOME` → `XDG_DATA_DIRS`, recursive
+    traversal of `.desktop` subdirectories and shadowing by the first directory (including
+    `Hidden=true`); shared `user-dirs.dirs` parser for Documents/Pictures.
+  - `lumen-config`: a missing `config.toml` no longer writes noise to the log.
+  - Removed emoji from public files (`banner()`, config and script comments,
+    `docs/ARCHITECTURE.md` heading), script output — `[ok]`/`[--]`.
+- **Checks.** `cargo fmt --all -- --check`, clippy, 122 tests and release build
+  (`-j 1` due to memory shortage during LTO) — green. Release binaries: `panel`
+  ≈ 7.1 MiB, `wallpaper` ≈ 5.9 MiB, `desktop` ≈ 5.3 MiB, `launcher` ≈ 6.2 MiB,
+  `session` ≈ 442 KB.
+- **Commits:** `77be0b4` (`fix(launcher): handle Enter once and wire rail actions`),
+  `31849b9` (`fix(apps): follow XDG precedence when scanning desktop files`),
+  `627e31b` (`fix(config): keep missing config quiet`),
+  `bb4f898` (`chore: drop emoji from public text and scripts`),
+  `c18a1fe` (`docs: record Phase 1-3 scenario tests and fixes`); CI run
+  `52927030988` — success.
+
+### 2026-12-31 — tile folders, drag&drop, power menu and taskbar button order
+
+- **Panel: reordering buttons by dragging.** Tasks and pinned apps
+  in the tasks zone can be dragged (6 px threshold): `PanelSlot::slot_at`/`drop_target`
+  find the target by coordinate, `PinnedStore::move_app` saves the new order of pinned
+  apps in `pinned.toml`, the order of running tasks is stored in
+  `Panel.task_order`; after a drag a false click is suppressed (`suppress_click`), and
+  presses are handled via `PointerPressed`/`PointerReleased` so a drag
+  does not turn into window activation. Verified in headless labwc: rearranging
+  pinned apps persists in `pinned.toml`, running tasks change order
+  (repeated drag after closing the labwc root menu).
+- **Launcher: tile folders and layout.** Added `TileStore`
+  (`launcher-tiles.toml` next to `config.toml`, `[[tile]] apps = [...]` and
+  optional `name`): a record with multiple apps is a folder; when the file is absent,
+  auto-layout applies (pinned → favorites → recent → others), the first change saves
+  the file. A folder opens in the tile area with a "Back" button; Escape first closes the folder,
+  then the menu. Drag&drop: from the list to a tile/folder or empty space, tiles onto a tile
+  (merge into a folder) and onto a gap/edge (reorder); after a drag
+  `Activate`/`OpenFolder` is suppressed. Tiles scroll separately from the list:
+  the wheel over the tile area, the thumb and a track click in the right 8-px gutter
+  (`TILE_GUTTER`, `SCROLLBAR_WIDTH`); with the list hidden — 5 columns.
+- **Renaming an open folder.** Clicking the name in the header of an open folder
+  turns it into a `text_input` with the current `record.name`; Enter or a click outside the field
+  saves the trimmed name (empty restores the placeholder "Folder") via
+  `after_tile_change()` and writes `launcher-tiles.toml`; Escape cancels editing.
+  Enter in the rename field no longer closes the menu: `ActivateSelected`
+  is ignored while editing is active or a folder is open. Verified in headless
+  labwc (`vkbd type` + Enter): the menu stays open, the name in
+  `launcher-tiles.toml` updates; Escape cancellation does not change the name.
+- **Power menu.** In the rail — a custom flyout over the launcher: an opaque
+  `#181818` scrim and a 300 px `#2b2b2b` card at the bottom left ("Sleep",
+  "Shut down", "Restart", "Sign out"; `loginctl` with
+  a fallback to `systemctl`, sign out — `labwc --exit`). Fixed two rendering/input
+  bugs: `opaque()` now wraps only the card, so a click
+  on the scrim outside it closes the menu (previously a full-screen `opaque` intercepted
+  the press); the card's blur shadow is disabled because `iced_tiny_skia` draws
+  the shadow without damage-area clipping and on hover redraws repeatedly darkened
+  the flyout. Verified in headless labwc: hover over rows does not change the card color,
+  clicking the header inside the card does not close the menu, a click on the scrim
+  closes it, Escape closes it.
+- **Super with a minimal PATH.** `configs/labwc/rc.xml` launches the launcher via
+  `sh -c` looking up `$HOME/.local/bin/lumen-launcher`, then `PATH`; bindings
+  `Super_L` (`onRelease`) and `W-space` work with the stripped labwc environment
+  (backup of the user's `rc.xml` — `rc.xml.bak-lumen`).
+- **Checks.** `./scripts/check.sh` green (fmt, clippy `-D warnings`, 133
+  tests: apps 16, common 3, config 8, desktop 15, launcher 42, panel 34,
+  session 8, wallpaper 7). UI tests — in nested headless labwc with
+  isolated XDG and `vkbd`/`vptr`; the live labwc session was not switched.
+- **Delivery and cleanup.** Release build `cargo build --release --workspace -j 1`
+  passed (exit code 0), the updated `~/.local/bin/lumen-launcher` installed (6.2 MiB);
+  test processes of the nested headless labwc (launcher, panel, `mousepad`,
+  `file-roller`, nested labwc) stopped, the live labwc session PID 1601 was not
+  affected.
+- **Commits:** `059dc03` (`feat(panel): reorder taskbar items by dragging`),
+  `e08d5c5` (`feat(launcher): add tile folders, drag and power flyout`),
+  `17dd732` (`fix(labwc): find launcher with a minimal PATH`), `418d210`
+  (`feat(launcher): rename tile folders and repair power flyout`), `5c25b68`
+  (`docs: describe tile folders, power flyout and taskbar reordering`); CI run
+  `52966635454` — success.
+
+### 2026-12-31 — 656 px geometry, dragging within folders and Super verification
+
+- **Tile geometry.** Launcher panel width increased from 648 to 656 px
+  (`PANEL_WIDTH`), added `TILE_TRAILING_GAP = 8`: to the right of the third tile
+  column there is now the same free gap as between columns, followed by
+  the 8-px scrollbar gutter. Tile area 320 px, the 304 px grid is centered in
+  `tile_area_width() - TILE_TRAILING_GAP - TILE_GUTTER`; with the list hidden
+  still 5 columns.
+- **Launcher drag&drop.** Added `DragSource::FolderApp(String)`: inside an
+  open folder apps are reordered by dragging (including to the end of the list when dropped
+  below the grid), and an app dragged onto the folder header is extracted as a separate
+  tile right after it and the folder closes (`extract_folder_app`); the folder name is
+  cleared if only one tile remains in it. The left 8-px edge of the first column acts
+  as an insertion zone at the beginning, so a tile can be dragged to the very first
+  position without merging with the first tile. `DragSource` stores its own `String`;
+  all drag/drop paths are covered by tests (`lumen-launcher` — 45 tests).
+- **Panel.** Drag logic extracted into `drag_group` and `reorder_task_ids`,
+  added tests for group membership and reordering with index clamping
+  (`lumen-panel` — 36 tests). Confirmed in headless labwc: dragging pinned
+  apps saves the new order in `pinned.toml`, dragging two unpinned windows
+  changes their order on the panel; after a drag the click is suppressed.
+- **Super and the live session.** Nested headless labwc (`vkbd key Super`) opens
+  `lumen-launcher` via the wrapper from `rc.xml`, Escape closes it. The live labwc
+  PID 1601 reloaded the config via `labwc --reconfigure` (PID unchanged),
+  the updated release installed to `~/.local/bin/lumen-launcher`, the panel in the
+  live session restarted via `lumen-session` without stopping labwc
+  (PID 1601 untouched). In the live session `vkbd key Super` opened the "Start" menu
+  656×639, Escape closed it; screenshot — `/tmp/opencode/lumen-test/live-super2.png`.
+- **Checks.** `./scripts/check.sh` green (fmt, clippy `-D warnings`, 138
+  tests: apps 16, common 3, config 8, desktop 15, launcher 45, panel 36,
+  session 8, wallpaper 7). Release build `cargo build --release --workspace -j 1`
+  passed; 656×639 screenshots and drag UI scenarios verified in nested headless
+  labwc with isolated XDG; test processes stopped, test layout
+  restored from backup.
+- **Commits:** `c4fdecd` (`fix(launcher): widen tile gap and refine folder drag`),
+  `159cccd` (`docs: record 656 px launcher and folder drag`),
+  `083850b` (`docs: note green CI for tile gap and folder drag`),
+  `6e32ad7` (`docs: mark current CI run and final launcher fix commit`); CI run
+  `52972105035` on `159cccd` and final run `52973824824` on `6e32ad7` — success.
+
+### 2027-01-01 — launcher scrolling and smoothness, power menu, second session instance and shortcut
+
+- **List and tile scrolling.** Added a custom `ScrollClip` widget
+  (`crates/lumen-launcher/src/app.rs`): content is laid out at full height,
+  shifted by `-offset` and drawn via `renderer.with_layer` with
+  viewport clipping. Previously `container::clip(true)` in Iced did not clip drawing,
+  so the last list item hid behind the bottom panel and scrolling did not reach
+  the end; now the last list row is fully visible at maximum scroll (test
+  `bottom_list_row_is_fully_visible_at_max_scroll`). The tile grid uses
+  `TileWindow` with fractional offset, so tiles scroll pixel by pixel and the bottom
+  row is reachable (`tile_scroll_is_pixel_smooth_and_bottom_row_is_reachable`);
+  approximate `leading` spacers were removed.
+- **Smooth scrolling and light animations.** The list and tiles now have
+  current and target positions (`list_scroll`/`list_scroll_target`,
+  `tile_scroll`/`tile_scroll_target`): the wheel and `ScrollBy` change the target,
+  `AnimationTick` frames (16 ms) exponentially move the current position
+  (`approach`, `SCROLL_STIFFNESS = 18`, threshold 0.35 px), the keyboard also smoothly
+  brings the selected row into view; the scrollbar thumb moves position directly.
+  Frame subscription is conditional (`animation_running()`), at rest the timer
+  does not run. On the same tick the power menu appearance is animated
+  (8 px slide and fade, `POWER_REVEAL_DURATION = 0.14` s,
+  `ease_out_cubic`); tests `smooth_scroll_advances_gradually_and_stops_at_rest`,
+  `power_flyout_slide_animates_and_stops_at_rest`.
+- **Power menu.** The cause of non-working buttons — `loginctl` does not support the verbs
+  `suspend`/`poweroff`/`reboot` (`Unknown command verb 'poweroff'.`).
+  Now `system_power_verb`/`system_power_command` invoke
+  `systemctl --no-block --no-ask-password <verb>`, "Sign out" —
+  `labwc --exit`; `run_power_command` checks spawning and the exit code, an error
+  is logged and shown in the menu card (`power_error`), the menu stays
+  open. Tests: `power_actions_use_systemctl_for_system_verbs`,
+  `power_command_reports_success_and_failure`,
+  `power_failure_keeps_flyout_open_and_shows_error`. In nested headless
+  labwc with a substituted `systemctl` (exit 1) the error display in the menu was confirmed;
+  real suspend/poweroff/reboot were not executed.
+- **Second session instance.** New module `crates/lumen-session/src/instance.rs`:
+  `SessionLock::acquire` takes a non-blocking `flock` on
+  `$XDG_STATE_HOME/lumen/session.lock`; a second `lumen-session` exits with
+  `Ok(())` without launching components, the lock lives until process exit
+  (`second_acquire_is_rejected_until_first_is_dropped`).
+- **Desktop shortcut.** Created `~/Desktop/lumen.desktop` (Name=Lumen,
+  Exec=`/home/marsel/lumen-de/target/release/lumen-session`,
+  Icon=`/home/marsel/lumen-de/assets/logo/lumen-mark.png`, 0644). In headless
+  labwc a double click on the icon started the session (panel/wallpaper/desktop),
+  a second launch did not create a second instance.
+- **UI verification (nested headless labwc, isolated XDG).** Confirmed:
+  scrolling the list to the last app (the last row fully visible),
+  scrolling tiles to the bottom row, smooth motion, power menu appearance,
+  power error on `systemctl` failure, session launch from the desktop shortcut,
+  absence of a second instance.
+- **Checks.** `./scripts/check.sh` green (fmt, clippy `-D warnings`, 146
+  tests: apps 16, common 3, config 8, desktop 15, launcher 52, panel 36,
+  session 9, wallpaper 7); `cargo build --release --workspace -j 1` passed.
+  Release binaries in `target/release` rebuilt, the fresh
+  `lumen-launcher` installed to `~/.local/bin/lumen-launcher` (6.2 MiB);
+  user configs were not changed.
+- **Commits:** `b68fc70` (`fix(launcher): clip scroll views and animate power
+  flyout`), `788ec78` (`fix(session): ignore duplicate session launches`),
+  `6f87255` (`docs: describe smooth launcher and session lock`); CI run
+  `53144739267` — success.
+
+### 2027-01-01 — tile smoothness, menu reveal and future settings
+
+- **Tiles.** Scrolling the tile grid uses the same exponential
+  smoothing as the list (`tile_scroll`/`tile_scroll_target`, `approach`,
+  `SCROLL_STIFFNESS = 18`); this is now covered by a separate test
+  `tile_smooth_scroll_advances_gradually_and_stops_at_rest`. The thumb and track clicks
+  on the scrollbar also smoothly move the position (`scroll_from_thumb` changes
+  the target, not the current value); test
+  `scrollbar_track_jumps_and_drag_moves_tile_scroll` verifies convergence to the target.
+- **Menu reveal.** On opening, the launcher smoothly slides up from behind the
+  taskbar: `open_reveal` (0→1, `OPEN_REVEAL_DURATION = 0.18` s,
+  `OPEN_SLIDE = 24` px, `ease_out_cubic`) shifts the panel down via
+  `ScrollClip` with a negative offset, the surface clips the bottom edge.
+  The animation starts on `WindowOpened` (after surface mapping) on the same
+  conditional 16 ms `AnimationTick` and is disabled at rest; the tick computes `dt` from
+  processing time, so a queued tick after a stall does not fast-forward the animation
+  at once; test `open_slide_animates_and_stops_at_rest`.
+- **Future settings.** In `ROADMAP.md` (Phase 6), `README.md`,
+  `docs/ARCHITECTURE.md` and `GUIDE.txt` it is recorded that smooth scrolling speed,
+  menu reveal duration and amplitude, and the power menu will become
+  configurable in `lumen-settings` — with a "performance" profile (fewer
+  animations) and a "beauty" profile (more expressive transitions). Currently these are constants
+  in `crates/lumen-launcher/src/app.rs`.
+- **Checks.** `./scripts/check.sh` green (fmt, clippy `-D warnings`, 148
+  tests: apps 16, common 3, config 8, desktop 15, launcher 54, panel 36,
+  session 9, wallpaper 7). `cargo build --release --workspace -j 1` passed;
+  after the final animation change `cargo build --release -p
+  lumen-launcher -j 1` was rerun, the fresh `lumen-launcher` installed to
+  `~/.local/bin/lumen-launcher` (≈5.9 MiB). In nested headless labwc on the
+  release binary the menu reveal was confirmed (offset 24→13→5→0 px frame by frame)
+  and smooth tile scrolling with a smooth scrollbar; the test labwc was stopped,
+  the live session and user configs were not touched.
+- **Commits:** `51bbca6` (`feat(launcher): smooth tile scrolling and animate menu
+  opening`); CI run `53150260036` — success.
+
+### 2027-01-01 — launcher opening without a black bar, folder trash and shared animations
+
+- **Launcher opening without a black rectangle.** The previous reveal via a
+  negative `ScrollClip` offset exposed an unpainted strip under the bottom
+  edge of the surface. Now the layer-surface starts at height `PANEL_START_HEIGHT =
+  PANEL_HEIGHT - OPEN_SLIDE` (615 px) and grows to 639 px via
+  `Message::SizeChange((PANEL_WIDTH, height))` on the conditional `AnimationTick`
+  (`open_surface_height`, `ease_out_cubic`, 180 ms). Content keeps the full
+  `PANEL_HEIGHT` in `ScrollClip` without offset, so the bottom-anchored
+  surface reveals the menu from bottom to top without a black bar; with
+  `[ui] animations = false` the height is full immediately. Tests:
+  `open_slide_animates_surface_height_and_stops_at_rest`,
+  `disabled_animations_open_scroll_and_power_instantly`.
+- **Trash in an open folder.** In the folder header, right after the name, a
+  trash icon button appeared (`RailIconKind::Trash`); `Message::DeleteFolder`
+  removes the `tile_records[index]` record from the layout, closes the folder, resets
+  scrolling and saves `launcher-tiles.toml` via `after_tile_change`.
+  Apps from the folder remain in the catalog and are available in the list. If the
+  last layout record is deleted, `TileStore::reset()` deletes `launcher-tiles.toml`
+  and returns automatic tiles, which are saved immediately. Tests:
+  `deleting_open_folder_removes_record_closes_view_and_persists`,
+  `deleting_the_only_folder_returns_to_individual_tiles`,
+  `reset_removes_saved_layout`. In headless labwc verified deletion of a folder with
+  the remaining record saved and a reset to automatic tiles after
+  deleting the only folder.
+- **Wheel and launcher rendering cost.** Continuous pixel events and
+  discrete line events are separated into `Message::WheelPixels(f32)` and
+  `Message::WheelLines(f32)`; zero deltas are dropped, pixel deltas
+  are applied continuously, and a line notch is converted to `lines * WHEEL_LINE_PIXELS`
+  (102 px) with subtraction of the paired pixel delta in the `WHEEL_PAIR_WINDOW = 15 ms` window
+  and deduplication of trailing pixel events against a recent line event. During
+  scrolling `ScrollClip::draw` slightly changes layer width by
+  `0.001 * offset.abs().fract()` so Iced reports a single viewport damage rectangle
+  instead of dozens of fragments: frame cost dropped from 15–38 ms and
+  many layers to ~6–11 ms and 4 layers. Rail icons switched to
+  `canvas::Cache` (key `RailIconKey`), tile scrollbar and panel frame
+  are drawn as quads, app background — `#242424` without rail/panel background layers;
+  idle CPU stays around 1–2% in headless verification. Tests:
+  `wheel_notch_deduplicates_paired_pixel_and_line_events`,
+  `wheel_over_tiles_scrolls_tiles_independently_of_the_list`,
+  `touchpad_pixel_scrolling_and_expanded_columns_stay_smooth`.
+- **Shared motion layer and setting.** Added `lumen_common::motion`:
+  `FRAME_INTERVAL = 16 ms`, `ease_out_cubic`, `Fade<K>` with target/level/advance
+  for hover transitions and immediate switching when animations are off.
+  Added `[ui] animations = true` section to `lumen-config` (`UiConfig`,
+  documented in `configs/lumen/config.toml`); panel, desktop and
+  launcher apply it at startup and hot reload. Tests:
+  `ease_out_cubic_clamps_and_hits_endpoints`,
+  `fade_animates_between_targets_and_stops`, `clear_drops_all_levels_and_target`,
+  `disabled_fade_switches_immediately`, `parses_ui_animations_toggle`.
+- **Smooth panel transitions.** Hover on "Start", workspaces,
+  pinned/running tasks and the power menu goes through `Fade<HoverId>` with
+  `CursorLeft` and `AnimationTick`; the `iced::time::every(FRAME_INTERVAL)` subscription
+  is active only while `hover_fade.animating()`, at rest there is no timer.
+  `pointer_window` and `bar_hover_at`/`menu_hover_at` recompute hover on
+  movement and surface change; zone divider width unified to
+  `ZONE_DIVIDER_WIDTH = 17.0` in drawing and hit-testing. In headless labwc
+  confirmed smooth highlight growth `32 → 44 → 51 → 53 → 55` and no
+  CPU growth at rest.
+- **Smooth desktop transitions.** Hover on icons and context menu rows
+  is animated via `Fade`, the menu itself appears over 120 ms with `ease_out_cubic`,
+  a 4 px shift and transparency. For frames added a condvar ticker
+  `AnimationWake`/`spawn_animation_ticker` in `watch.rs`: at rest the thread sleeps on
+  a condition variable, a tick is requested only during an active transition.
+  Tests: `animations_advance_hover_and_menu_then_stop`,
+  `disabled_animations_snap_hover_and_menu`. In headless labwc confirmed
+  smooth hover fade and menu appearance frame by frame, and with
+  `[ui] animations = false` — instant switching without intermediate frames.
+- **Checks.** `./scripts/check.sh` green (fmt, clippy `-D warnings`, 161
+  tests: apps 16, common 7, config 9, desktop 17, launcher 60, panel 36,
+  session 9, wallpaper 7); `git diff --check` clean;
+  `cargo build --release --workspace -j 1` passed, release binaries
+  rebuilt, the fresh `lumen-launcher` installed to
+  `~/.local/bin/lumen-launcher` (≈ 6.3 MiB). UI scenarios verified in nested
+  headless labwc with isolated XDG: no black bar on opening
+  (height frames 615→639), smooth scrolling of the regular and expanded tile grid,
+  deleting a folder with the trash button and resetting the last record, panel and
+  desktop hover transitions, context menu appearance, disabling animations via
+  `[ui] animations = false`, and low idle CPU. The live session and user
+  configs were not touched, temporary test layout files were deleted.
+- **Commit:** `6e952b7` (`feat(ui): add configurable motion and polish launcher`);
+  CI run `53164242057` — success.
+
+## How to Continue
+
+1. Read `README.md`, `ROADMAP.md`, `docs/ARCHITECTURE.md`, and this file.
+2. Take the first open task from `ROADMAP.md` (currently — Phase 4, notifications and OSD).
+3. After changes, run `./scripts/check.sh` and `cargo run -p lumen-ctl -- doctor`.
+4. Update checkboxes in `ROADMAP.md` and the journal entry in this file.
+5. Commit changes in Conventional Commits style and push to `main`
+   (before pushing, make sure CI and local checks are green).
+
+---
+
+<a id="russian"></a>
+
 # Статус проекта
 
 Последнее обновление: 2027-01-01.
