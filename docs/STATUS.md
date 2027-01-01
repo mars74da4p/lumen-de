@@ -11,7 +11,7 @@
 | Phase 2 — Window ops | завершена: задачи, закреплённые приложения, столы, батарея, звук, сеть, MPRIS «сейчас играет», зоны виджетов, обои и рабочий стол готовы |
 | Phase 3 — Launcher | завершена: меню «Пуск» Windows 10, `.desktop`-каталог, fuzzy-поиск, история, плитки с папками, drag&drop, переименование, скроллбар, меню питания, backdrop и single-instance |
 | Workspace | 12 крейтов собираются, 148 тестов проходят |
-| CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), зелёный (run `53144739267` на `6f87255`) |
+| CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), зелёный (run `53150260036` на `51bbca6`) |
 | Публичный репозиторий | https://github.com/mars74da4p/lumen-de |
 
 ## Что уже работает
@@ -1042,10 +1042,12 @@ release `lumen-panel` ≈ 6.8 МиБ; тесты — 88.
   session 9, wallpaper 7). `cargo build --release --workspace -j 1` прошёл;
   после финальной правки анимации пересобран `cargo build --release -p
   lumen-launcher -j 1`, свежий `lumen-launcher` установлен в
-  `~/.local/bin/lumen-launcher` (6.2 МиБ). Во вложенном headless labwc на
+  `~/.local/bin/lumen-launcher` (≈5.9 МиБ). Во вложенном headless labwc на
   release-бинарнике подтверждён выезд меню (смещение 24→13→5→0 px по кадрам)
   и плавная прокрутка плиток с плавным скроллбаром; тестовый labwc остановлен,
   живая сессия и пользовательские конфиги не тронуты.
+- **Коммиты:** `51bbca6` (`feat(launcher): smooth tile scrolling and animate menu
+  opening`); CI run `53150260036` — success.
 
 ## Как продолжать работу
 
