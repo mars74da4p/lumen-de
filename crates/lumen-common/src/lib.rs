@@ -3,6 +3,8 @@
 //! Phase 0: intentionally dependency-free so every component builds fast
 //! and the workspace stays ultra-light.
 
+pub mod motion;
+
 use std::env;
 use std::path::PathBuf;
 

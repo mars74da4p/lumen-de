@@ -6,16 +6,76 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use layershellev::calloop::channel::Sender;
+use lumen_common::motion::FRAME_INTERVAL;
 use notify::event::{Event, EventKind};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use signal_hook::consts::SIGUSR1;
 use signal_hook::iterator::Signals;
 
 use crate::UserMessage;
+
+/// Wakes the desktop animation ticker only while a transition is on screen.
+#[derive(Debug, Default)]
+pub struct AnimationWake {
+    requested: Mutex<bool>,
+    ready: Condvar,
+}
+
+impl AnimationWake {
+    /// Updates whether frames are needed and wakes the ticker on a start.
+    pub fn set(&self, requested: bool) {
+        let mut flag = self
+            .requested
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *flag == requested {
+            return;
+        }
+        *flag = requested;
+        if requested {
+            self.ready.notify_all();
+        }
+    }
+
+    fn wait(&self) {
+        let mut flag = self
+            .requested
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while !*flag {
+            flag = self
+                .ready
+                .wait(flag)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+
+    fn requested(&self) -> bool {
+        *self
+            .requested
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// Spawns a thread that posts animation frames at roughly 60 fps only while
+/// `wake` is requested. At rest the thread sleeps on a condition variable.
+pub fn spawn_animation_ticker(sender: Sender<UserMessage>, wake: Arc<AnimationWake>) {
+    thread::spawn(move || {
+        loop {
+            wake.wait();
+            thread::sleep(FRAME_INTERVAL);
+            if wake.requested() && sender.send(UserMessage::AnimationTick).is_err() {
+                return;
+            }
+        }
+    });
+}
 
 const DEBOUNCE: Duration = Duration::from_millis(150);
 const RECHECK: Duration = Duration::from_millis(250);

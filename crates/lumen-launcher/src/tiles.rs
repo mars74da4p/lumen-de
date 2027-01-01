@@ -91,6 +91,16 @@ impl TileStore {
         self.records.as_deref()
     }
 
+    /// Removes the saved layout, returning the launcher to automatic tiles.
+    pub fn reset(&mut self) -> Result<(), String> {
+        self.records = None;
+        match fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(format!("{}: {err}", self.path.display())),
+        }
+    }
+
     /// Writes the records atomically next to the config file.
     pub fn save(&mut self, records: Vec<TileRecord>) -> Result<(), String> {
         let file = TilesFile {
@@ -192,6 +202,27 @@ mod tests {
         let text = fs::read_to_string(reloaded.path()).expect("read tiles");
         assert!(text.contains("[[tile]]"));
         assert!(text.contains("name = \"Система\""));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reset_removes_saved_layout() {
+        let dir = std::env::temp_dir().join(format!("lumen-tiles-reset-{}", std::process::id()));
+        let path = dir.join("launcher-tiles.toml");
+        let _ = fs::remove_dir_all(&dir);
+
+        let mut store = TileStore::load(path.clone());
+        store
+            .save(vec![TileRecord {
+                apps: vec!["firefox".to_string()],
+                name: String::new(),
+            }])
+            .expect("save tiles");
+        assert!(path.exists());
+        store.reset().expect("reset tiles");
+        assert!(!path.exists());
+        assert!(store.records().is_none());
 
         let _ = fs::remove_dir_all(&dir);
     }

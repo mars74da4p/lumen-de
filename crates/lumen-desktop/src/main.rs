@@ -23,7 +23,8 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use cosmic_text::{Attrs, Buffer, FontSystem, Metrics, Shaping, SwashCache, Weight};
 use image::imageops::FilterType;
@@ -35,6 +36,7 @@ use layershellev::{DispatchMessage, LayerShellEvent, RefreshRequest, ReturnData,
 use lumen_apps::app_icons::{self, AppIcon};
 use lumen_apps::desktop::{self, DesktopEntry};
 use lumen_apps::pinned::{PinnedApp, PinnedStore};
+use lumen_common::motion::{Fade, ease_out_cubic};
 use lumen_common::{LumenPaths, VERSION};
 use lumen_config::{Config, PanelPosition};
 use serde::{Deserialize, Serialize};
@@ -61,6 +63,9 @@ const DRAG_THRESHOLD: f32 = 8.0;
 const SELECTION_THRESHOLD: f32 = 4.0;
 const PANEL_DROP_TOLERANCE: f32 = 6.0;
 const DOUBLE_CLICK_MS: u32 = 400;
+/// Context menu reveal duration and subtle slide distance.
+const MENU_REVEAL_DURATION: Duration = Duration::from_millis(120);
+const MENU_REVEAL_SLIDE: f32 = 4.0;
 const FALLBACK_ROWS: usize = 11;
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
@@ -123,7 +128,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (sender, messages) = channel::<UserMessage>();
     watch::spawn_config_watcher(config_path, sender.clone());
     watch::spawn_dir_watcher(desktop_dir, sender.clone());
-    watch::spawn_signal_watcher(sender);
+    watch::spawn_signal_watcher(sender.clone());
+    let wake = Arc::new(watch::AnimationWake::default());
+    let _ = ANIMATION_WAKE.set(wake.clone());
+    watch::spawn_animation_ticker(sender, wake);
 
     state.running_with_proxy(messages, event_handler)?;
     Ok(())
@@ -133,6 +141,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 /// desktop keeps one icon list, selection, drag state and font/render cache for
 /// all outputs.
 static APP: OnceLock<Mutex<Desktop>> = OnceLock::new();
+static ANIMATION_WAKE: OnceLock<Arc<watch::AnimationWake>> = OnceLock::new();
+
+/// Keeps the animation ticker running only while a transition is visible.
+fn sync_animation_request() {
+    let active = with_app(|app| app.animating()).unwrap_or(false);
+    if let Some(wake) = ANIMATION_WAKE.get() {
+        wake.set(active);
+    }
+}
 
 fn with_app<R>(f: impl FnOnce(&mut Desktop) -> R) -> Option<R> {
     let app = APP.get()?;
@@ -145,6 +162,7 @@ enum UserMessage {
     ConfigChanged,
     DesktopChanged,
     Signal,
+    AnimationTick,
 }
 
 struct DesktopItem {
@@ -362,6 +380,13 @@ struct Desktop {
     selection: Vec<usize>,
     selection_box: Option<SelectionBox>,
     menu: Option<ContextMenu>,
+    /// Smooth hover highlights for desktop icons and context menu rows.
+    hover_fade: Fade<usize>,
+    menu_hover_fade: Fade<usize>,
+    /// Progress of the context menu reveal (`0.0`..=`1.0`).
+    menu_reveal: f32,
+    /// Timestamp of the previous animation frame.
+    animation_last: Option<Instant>,
     last_click: Option<(Id, usize, u32)>,
     ctrl: bool,
     font_system: FontSystem,
@@ -372,6 +397,7 @@ impl Desktop {
     fn new(config: Config, config_path: PathBuf, desktop_dir: PathBuf) -> io::Result<Self> {
         let items = load_items(&desktop_dir);
         let positions = load_positions(&positions_path(&config_path));
+        let animations = config.ui.animations;
         Ok(Self {
             config,
             config_path,
@@ -388,6 +414,10 @@ impl Desktop {
             selection: Vec::new(),
             selection_box: None,
             menu: None,
+            hover_fade: Fade::new(animations),
+            menu_hover_fade: Fade::new(animations),
+            menu_reveal: 1.0,
+            animation_last: None,
             last_click: None,
             ctrl: false,
             font_system: FontSystem::new(),
@@ -407,6 +437,12 @@ impl Desktop {
         match lumen_config::load(&self.config_path) {
             Ok(config) => {
                 self.config = config;
+                let animations = self.config.ui.animations;
+                self.hover_fade.set_enabled(animations);
+                self.menu_hover_fade.set_enabled(animations);
+                if !animations {
+                    self.menu_reveal = 1.0;
+                }
                 eprintln!(
                     "[lumen-desktop] configuration reloaded from {}",
                     self.config_path.display()
@@ -419,16 +455,24 @@ impl Desktop {
         }
     }
 
+    fn close_menu(&mut self) {
+        self.menu = None;
+        self.menu_hover_fade.clear();
+        self.menu_reveal = 1.0;
+        self.animation_last = None;
+    }
+
     fn reload_items(&mut self) {
         self.items = load_items(&self.desktop_dir);
         self.positions = load_positions(&self.positions_path());
         self.label_cache.clear();
         self.hover.clear();
+        self.hover_fade.clear();
         self.press = None;
         self.drag = None;
         self.selection.clear();
         self.selection_box = None;
-        self.menu = None;
+        self.close_menu();
         self.last_click = None;
     }
 
@@ -583,6 +627,13 @@ impl Desktop {
             entries,
             hovered: None,
         });
+        self.menu_hover_fade.clear();
+        if self.config.ui.animations {
+            self.menu_reveal = 0.0;
+            self.animation_last = Some(Instant::now());
+        } else {
+            self.menu_reveal = 1.0;
+        }
     }
 
     fn execute_menu_action(&mut self, action: MenuAction) {
@@ -654,7 +705,7 @@ impl Desktop {
         self.positions.clear();
         self.label_cache.clear();
         self.selection.clear();
-        self.menu = None;
+        self.close_menu();
         if let Err(err) = save_positions(&self.positions_path(), &self.items, &self.positions) {
             eprintln!("[lumen-desktop] failed to save icon positions: {err}");
         }
@@ -678,7 +729,7 @@ impl Desktop {
             .menu
             .as_ref()
             .filter(|menu| menu.unit == unit)
-            .and_then(|menu| menu.item_at(x, y));
+            .and_then(|menu| menu.hovered);
         self.hover.insert(unit, (x, y));
         let mut redraw = false;
 
@@ -757,7 +808,9 @@ impl Desktop {
             self.update_selection_preview(unit);
             redraw = true;
         }
-        if self.hovered_index(unit) != old_hover_index {
+        let new_hover_index = self.hovered_index(unit);
+        if new_hover_index != old_hover_index {
+            self.hover_fade.set_target(new_hover_index);
             redraw = true;
         }
         let new_menu_hover = self
@@ -766,6 +819,7 @@ impl Desktop {
             .filter(|menu| menu.unit == unit)
             .and_then(|menu| menu.item_at(x, y));
         if new_menu_hover != old_menu_hover {
+            self.menu_hover_fade.set_target(new_menu_hover);
             redraw = true;
         }
         redraw
@@ -773,11 +827,17 @@ impl Desktop {
 
     fn pointer_left(&mut self, unit: Id) -> bool {
         let mut redraw = self.hover.remove(&unit).is_some();
+        if redraw {
+            self.hover_fade.set_target(None);
+        }
         if let Some(menu) = self.menu.as_mut()
             && menu.unit == unit
             && menu.hovered.take().is_some()
         {
             redraw = true;
+        }
+        if self.menu.as_ref().is_some_and(|menu| menu.unit == unit) {
+            self.menu_hover_fade.set_target(None);
         }
         redraw
             || self.drag.as_ref().is_some_and(|drag| drag.unit == unit)
@@ -825,14 +885,14 @@ impl Desktop {
                 if button == BTN_LEFT {
                     let action = menu.item_action(pos.0, pos.1);
                     if let Some(action) = action {
-                        self.menu = None;
+                        self.close_menu();
                         self.execute_menu_action(action);
                         return true;
                     }
                     return false;
                 }
                 if button == BTN_RIGHT {
-                    self.menu = None;
+                    self.close_menu();
                     return true;
                 }
                 return false;
@@ -840,10 +900,10 @@ impl Desktop {
         }
         if self.menu.is_some() {
             if button == BTN_LEFT {
-                self.menu = None;
+                self.close_menu();
                 return true;
             }
-            self.menu = None;
+            self.close_menu();
         }
 
         match button {
@@ -1114,6 +1174,45 @@ impl Desktop {
         }
     }
 
+    /// True while any hover, menu hover or menu reveal transition is running.
+    fn animating(&self) -> bool {
+        self.hover_fade.animating()
+            || self.menu_hover_fade.animating()
+            || (self.menu.is_some() && self.config.ui.animations && self.menu_reveal < 1.0)
+    }
+
+    /// Advances active transitions; returns whether a frame should be drawn.
+    fn advance_animation(&mut self, now: Instant) -> bool {
+        if !self.config.ui.animations {
+            self.animation_last = None;
+            self.menu_reveal = 1.0;
+            return false;
+        }
+        let was_animating = self.animating();
+        if !was_animating {
+            self.animation_last = None;
+            return false;
+        }
+        let dt = self
+            .animation_last
+            .map_or(16, |last| {
+                now.saturating_duration_since(last).as_millis().min(64) as u64
+            })
+            .max(1);
+        self.animation_last = Some(now);
+        let dt = Duration::from_millis(dt);
+        self.hover_fade.advance(dt);
+        self.menu_hover_fade.advance(dt);
+        if self.menu.is_some() && self.menu_reveal < 1.0 {
+            self.menu_reveal =
+                (self.menu_reveal + dt.as_secs_f32() / MENU_REVEAL_DURATION.as_secs_f32()).min(1.0);
+        }
+        if !self.animating() {
+            self.animation_last = None;
+        }
+        true
+    }
+
     fn render_frame(&mut self, unit: Id, width: u32, height: u32, scale: u32) -> Pixmap {
         let s = scale.max(1) as f32;
         let px_w = (width.max(1) as f32 * s).round() as u32;
@@ -1127,7 +1226,6 @@ impl Desktop {
 
         let rows = rows_for_height(height as f32);
         let (_, rects) = self.layout_for(rows);
-        let hovered = self.hovered_index(unit);
         let drag = self.drag.as_ref().filter(|drag| drag.unit == unit);
         let selected: HashSet<usize> = self.selection.iter().copied().collect();
 
@@ -1135,12 +1233,12 @@ impl Desktop {
             let Some(&(x, y, w, h)) = rects.get(index) else {
                 continue;
             };
-            let is_hovered = hovered == Some(index);
+            let hover = self.hover_fade.level(&index).clamp(0.0, 1.0);
             let is_selected = selected.contains(&index);
             let is_dragged = drag.is_some_and(|drag| drag.indices.contains(&index));
 
             if is_selected {
-                let alpha = if is_hovered { 110 } else { 85 };
+                let alpha = (85.0 + 25.0 * hover).round() as u8;
                 fill_round_rect(
                     &mut pixmap,
                     x * s,
@@ -1150,7 +1248,7 @@ impl Desktop {
                     4.0 * s,
                     Color::from_rgba8(0, 120, 215, alpha),
                 );
-                let border_alpha = if is_hovered { 245 } else { 205 };
+                let border_alpha = (205.0 + 40.0 * hover).round() as u8;
                 stroke_round_rect(
                     &mut pixmap,
                     x * s + 0.5,
@@ -1161,7 +1259,7 @@ impl Desktop {
                     1.0 * s,
                     Color::from_rgba8(130, 205, 255, border_alpha),
                 );
-            } else if is_hovered {
+            } else if hover > 0.001 {
                 fill_round_rect(
                     &mut pixmap,
                     x * s,
@@ -1169,7 +1267,7 @@ impl Desktop {
                     w * s,
                     h * s,
                     4.0 * s,
-                    Color::from_rgba8(0, 120, 215, 45),
+                    Color::from_rgba8(0, 120, 215, (45.0 * hover).round() as u8),
                 );
                 stroke_round_rect(
                     &mut pixmap,
@@ -1179,7 +1277,7 @@ impl Desktop {
                     (h * s - 1.0).max(0.0),
                     4.0 * s,
                     1.0 * s,
-                    Color::from_rgba8(120, 195, 255, 175),
+                    Color::from_rgba8(120, 195, 255, (175.0 * hover).round() as u8),
                 );
             }
 
@@ -1323,8 +1421,13 @@ impl Desktop {
         if let Some(menu) = self.menu.clone()
             && menu.unit == unit
         {
+            let reveal = if self.config.ui.animations {
+                ease_out_cubic(self.menu_reveal)
+            } else {
+                1.0
+            };
             let mx = menu.x * s;
-            let my = menu.y * s;
+            let my = (menu.y + (1.0 - reveal) * MENU_REVEAL_SLIDE) * s;
             let mw = menu.width * s;
             let mh = menu.height * s;
             fill_round_rect(
@@ -1334,7 +1437,7 @@ impl Desktop {
                 mw + 4.0 * s,
                 mh + 3.0 * s,
                 5.0 * s,
-                Color::from_rgba8(0, 0, 0, 36),
+                Color::from_rgba8(0, 0, 0, scaled_alpha(36, reveal)),
             );
             fill_round_rect(
                 &mut pixmap,
@@ -1343,7 +1446,7 @@ impl Desktop {
                 mw,
                 mh,
                 4.0 * s,
-                Color::from_rgba8(180, 180, 180, 255),
+                Color::from_rgba8(180, 180, 180, scaled_alpha(255, reveal)),
             );
             fill_round_rect(
                 &mut pixmap,
@@ -1352,7 +1455,7 @@ impl Desktop {
                 (mw - 2.0 * s).max(0.0),
                 (mh - 2.0 * s).max(0.0),
                 3.0 * s,
-                Color::from_rgba8(243, 243, 243, 255),
+                Color::from_rgba8(243, 243, 243, scaled_alpha(255, reveal)),
             );
 
             for (index, entry) in menu.entries.iter().enumerate() {
@@ -1370,12 +1473,14 @@ impl Desktop {
                             anti_alias: false,
                             ..Paint::default()
                         };
-                        paint.set_color_rgba8(214, 214, 214, 255);
+                        paint.set_color_rgba8(214, 214, 214, scaled_alpha(255, reveal));
                         pixmap.fill_rect(rect, &paint, Transform::identity(), None);
                     }
                     continue;
                 }
-                if menu.hovered == Some(index) {
+                let row_hover = self.menu_hover_fade.level(&index).clamp(0.0, 1.0) * reveal;
+                if row_hover > 0.001 {
+                    let alpha = scaled_alpha(255, row_hover);
                     fill_round_rect(
                         &mut pixmap,
                         mx + 3.0 * s,
@@ -1383,7 +1488,7 @@ impl Desktop {
                         (mw - 6.0 * s).max(0.0),
                         (entry_h - 2.0 * s).max(0.0),
                         2.0 * s,
-                        Color::from_rgba8(153, 209, 255, 255),
+                        Color::from_rgba8(153, 209, 255, alpha),
                     );
                     fill_round_rect(
                         &mut pixmap,
@@ -1392,7 +1497,7 @@ impl Desktop {
                         (mw - 8.0 * s).max(0.0),
                         (entry_h - 4.0 * s).max(0.0),
                         1.0 * s,
-                        Color::from_rgba8(204, 232, 255, 255),
+                        Color::from_rgba8(204, 232, 255, alpha),
                     );
                 }
                 if let Some(label) = &entry.label
@@ -1409,6 +1514,7 @@ impl Desktop {
                         text.as_ref(),
                         &PixmapPaint {
                             quality: FilterQuality::Nearest,
+                            opacity: reveal,
                             ..PixmapPaint::default()
                         },
                         Transform::identity(),
@@ -1439,6 +1545,9 @@ fn event_handler(
             if redraw {
                 ev.request_refresh_all(RefreshRequest::NextFrame);
             }
+            if redraw || matches!(message, DispatchMessage::Closed) {
+                sync_animation_request();
+            }
             // Reset the pointer shape when it enters the desktop surface: the
             // compositor may still use a resize cursor left over from a window
             // edge, and a layer surface has to request the default cursor itself.
@@ -1448,15 +1557,31 @@ fn event_handler(
             data
         }
         LayerShellEvent::UserEvent(message) => {
-            with_app(|app| match message {
-                UserMessage::ConfigChanged => app.reload_config(),
-                UserMessage::DesktopChanged => app.reload_items(),
-                UserMessage::Signal => {
-                    app.reload_config();
-                    app.reload_items();
+            let redraw = match message {
+                UserMessage::ConfigChanged => {
+                    with_app(|app| app.reload_config());
+                    true
                 }
-            });
-            ev.request_refresh_all(RefreshRequest::NextFrame);
+                UserMessage::DesktopChanged => {
+                    with_app(|app| app.reload_items());
+                    true
+                }
+                UserMessage::Signal => {
+                    with_app(|app| {
+                        app.reload_config();
+                        app.reload_items();
+                    });
+                    true
+                }
+                UserMessage::AnimationTick => {
+                    let now = Instant::now();
+                    with_app(|app| app.advance_animation(now)).unwrap_or(false)
+                }
+            };
+            if redraw {
+                ev.request_refresh_all(RefreshRequest::NextFrame);
+            }
+            sync_animation_request();
             ReturnData::None
         }
         LayerShellEvent::XdgInfoChanged(_) | LayerShellEvent::NormalDispatch => ReturnData::None,
@@ -1637,7 +1762,7 @@ fn handle_message(
                         app.selection_box = None;
                     }
                     if app.menu.as_ref().is_some_and(|menu| menu.unit == id) {
-                        app.menu = None;
+                        app.close_menu();
                     }
                     if app
                         .last_click
@@ -2012,6 +2137,12 @@ fn blend_mask(
             data[idx + 3] = (src_a + dst_a).round().clamp(0.0, 255.0) as u8;
         }
     }
+}
+
+fn scaled_alpha(alpha: u8, factor: f32) -> u8 {
+    (f32::from(alpha) * factor.clamp(0.0, 1.0))
+        .round()
+        .clamp(0.0, 255.0) as u8
 }
 
 fn fill_round_rect(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, radius: f32, color: Color) {
@@ -2621,6 +2752,75 @@ mod tests {
         assert_eq!(loaded, positions);
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.starts_with("# Lumen desktop icon positions."));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn desktop_with_animations(label: &str, animations: bool) -> (Desktop, PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("lumen-desktop-anim-{label}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("temp dir");
+        let mut config = Config::default();
+        config.ui.animations = animations;
+        let mut desktop = Desktop::new(config, dir.join("config.toml"), dir.join("Desktop"))
+            .expect("desktop state");
+        desktop.items = items(&["a", "b"]);
+        (desktop, dir)
+    }
+
+    #[test]
+    fn animations_advance_hover_and_menu_then_stop() {
+        let (mut desktop, dir) = desktop_with_animations("on", true);
+        let unit = Id::MAIN;
+        assert!(desktop.pointer_moved(unit, 20.0, 20.0, false));
+        assert!(desktop.animating());
+        assert_eq!(desktop.hover_fade.level(&0), 0.0);
+
+        let base = Instant::now();
+        let mut now = base;
+        for _ in 0..240 {
+            if !desktop.animating() {
+                break;
+            }
+            now += Duration::from_millis(16);
+            assert!(desktop.advance_animation(now));
+        }
+        assert!(!desktop.animating());
+        assert_eq!(desktop.hover_fade.level(&0), 1.0);
+        assert!(!desktop.advance_animation(now + Duration::from_millis(16)));
+
+        desktop.open_menu(unit, MenuKind::Desktop, (100.0, 100.0));
+        assert_eq!(desktop.menu_reveal, 0.0);
+        assert!(desktop.animating());
+        for _ in 0..240 {
+            if !desktop.animating() {
+                break;
+            }
+            now += Duration::from_millis(16);
+            desktop.advance_animation(now);
+        }
+        assert!(!desktop.animating());
+        assert_eq!(desktop.menu_reveal, 1.0);
+        assert!(!desktop.advance_animation(now + Duration::from_millis(16)));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disabled_animations_snap_hover_and_menu() {
+        let (mut desktop, dir) = desktop_with_animations("off", false);
+        let unit = Id::MAIN;
+        assert!(desktop.pointer_moved(unit, 20.0, 20.0, false));
+        assert_eq!(desktop.hover_fade.level(&0), 1.0);
+        assert!(!desktop.animating());
+        assert!(!desktop.advance_animation(Instant::now()));
+
+        desktop.open_menu(unit, MenuKind::Desktop, (100.0, 100.0));
+        assert_eq!(desktop.menu_reveal, 1.0);
+        assert!(!desktop.animating());
+        desktop.close_menu();
+        assert!(!desktop.animating());
+
         let _ = fs::remove_dir_all(&dir);
     }
 

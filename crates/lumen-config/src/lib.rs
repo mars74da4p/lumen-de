@@ -26,6 +26,8 @@ pub struct Config {
     pub wallpaper: WallpaperConfig,
     /// Application launcher settings (`[launcher]`).
     pub launcher: LauncherConfig,
+    /// Interface motion settings (`[ui]`).
+    pub ui: UiConfig,
 }
 
 /// Panel geometry and appearance (`[panel]`).
@@ -107,6 +109,21 @@ impl Default for LauncherConfig {
             max_results: 12,
             fuzzy: true,
         }
+    }
+}
+
+/// Interface behaviour shared by panel, desktop and launcher (`[ui]`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct UiConfig {
+    /// Enable short hover, menu and launch transitions. Set to `false` for
+    /// an instant, low-overhead desktop.
+    pub animations: bool,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self { animations: true }
     }
 }
 
@@ -341,6 +358,14 @@ mod tests {
         assert_eq!(config.launcher.terminal, "foot");
         assert_eq!(config.launcher.max_results, 12);
         assert!(config.launcher.fuzzy);
+        assert!(config.ui.animations);
+    }
+
+    #[test]
+    fn parses_ui_animations_toggle() {
+        let config = from_toml("[ui]\nanimations = false\n").expect("ui config should parse");
+        assert!(!config.ui.animations);
+        assert_eq!(from_toml("").expect("empty config").ui, UiConfig::default());
     }
 
     #[test]
@@ -417,6 +442,7 @@ mod tests {
         assert_eq!(config.launcher.terminal, "foot");
         assert_eq!(config.launcher.max_results, 12);
         assert!(config.launcher.fuzzy);
+        assert!(config.ui.animations);
     }
 
     #[test]

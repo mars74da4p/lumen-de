@@ -94,6 +94,13 @@ const TILE_GUTTER: f32 = 8.0;
 const TILE_VIEW_HEIGHT: f32 = TILE_ROWS as f32 * TILE_SIZE + (TILE_ROWS - 1) as f32 * TILE_GAP;
 /// Height of the folder header inside the tile area.
 const FOLDER_HEADER: f32 = 44.0;
+/// Square action button size in the folder header (back and delete).
+const FOLDER_ACTION_SIZE: f32 = 32.0;
+/// Fixed width reserved for the folder item count.
+const FOLDER_COUNT_WIDTH: f32 = 20.0;
+/// Horizontal padding of the folder header.
+const FOLDER_HEADER_PADDING_LEFT: f32 = 4.0;
+const FOLDER_HEADER_PADDING_RIGHT: f32 = 14.0;
 /// Width of the scrollbar thumb.
 const SCROLLBAR_WIDTH: f32 = 4.0;
 /// Minimum height of the scrollbar thumb.
@@ -130,6 +137,13 @@ const SCROLL_SNAP_EPSILON: f32 = 0.35;
 const OPEN_REVEAL_DURATION: f32 = 0.18;
 /// Distance the Start menu slides up from behind the taskbar when opening.
 const OPEN_SLIDE: f32 = 24.0;
+/// Initial surface height while the Start menu is still sliding in.
+pub(crate) const PANEL_START_HEIGHT: f32 = PANEL_HEIGHT - OPEN_SLIDE;
+/// Pixel distance scrolled by one discrete wheel line.
+const WHEEL_LINE_PIXELS: f32 = ROW_HEIGHT * 3.0;
+/// Time window used to pair duplicate wheel pixel/line events emitted for
+/// one compositor scroll notch.
+const WHEEL_PAIR_WINDOW: Duration = Duration::from_millis(15);
 /// Duration of the power flyout slide-in.
 const POWER_REVEAL_DURATION: f32 = 0.14;
 /// Distance the power flyout travels into place.
@@ -196,6 +210,14 @@ struct LauncherDrag {
     current: Point,
     /// Becomes `true` once the pointer moves past `DRAG_THRESHOLD`.
     active: bool,
+}
+
+/// Recent wheel delta kept to reconcile compositor events that describe the
+/// same physical scroll notch twice.
+#[derive(Debug, Clone, Copy)]
+struct WheelSample {
+    at: Instant,
+    delta: f32,
 }
 
 /// Result of hit-testing the pointer against the tile grid.
@@ -306,6 +328,10 @@ pub enum Message {
     Rail(RailAction),
     /// Scroll the list or tile area by the given number of pixels (positive = up).
     ScrollBy(f32),
+    /// Continuous pointer scroll delta in surface pixels.
+    WheelPixels(f32),
+    /// Discrete wheel notch in lines.
+    WheelLines(f32),
     /// Close the launcher, folder view or power flyout (Escape or focus lost).
     Dismiss,
     /// The pointer moved over the launcher surface.
@@ -320,6 +346,8 @@ pub enum Message {
     OpenFolder(usize),
     /// Return from the open folder to the main tile grid.
     CloseFolder,
+    /// Remove the open folder record from the tile layout.
+    DeleteFolder,
     /// Start editing the open folder name.
     StartFolderRename,
     /// The folder rename field changed.
@@ -341,6 +369,8 @@ pub enum Message {
 /// Launcher application state.
 pub struct Launcher {
     launcher_config: LauncherConfig,
+    /// Whether interface transitions are enabled (`[ui] animations`).
+    animations: bool,
     source: Source,
     catalog: Vec<LauncherApp>,
     pinned_ranks: Vec<Option<usize>>,
@@ -375,6 +405,14 @@ pub struct Launcher {
     /// Set once the surface opens; the slide-in waits for that event so the
     /// animation is visible instead of finishing during startup.
     open_started: bool,
+    /// Last surface height requested for the slide-in animation.
+    surface_height: u32,
+    /// Most recent continuous wheel pixel delta awaiting pairing with its
+    /// discrete line event from the same compositor batch.
+    pending_wheel_pixels: Option<WheelSample>,
+    /// Most recent discrete wheel line delta, used to ignore a duplicate
+    /// continuous pixel event that arrives right after it.
+    recent_wheel_lines: Option<WheelSample>,
     /// Progress of the power flyout slide-in (`0.0`..=`1.0`).
     power_reveal: f32,
     /// Last power action error shown inside the flyout.
@@ -440,8 +478,10 @@ impl Launcher {
                 ),
             };
         let selection_visible = !initial_query.trim().is_empty();
+        let animations = config.ui.animations;
         let mut state = Self {
             launcher_config: config.launcher.clone(),
+            animations,
             pinned_ranks: pinned_ranks(&catalog, &pinned),
             favorite_ids: desktop_favorite_ids(config_path),
             source,
@@ -465,8 +505,15 @@ impl Launcher {
             folder_open: None,
             folder_rename: None,
             power_menu: false,
-            open_reveal: 0.0,
+            open_reveal: if animations { 0.0 } else { 1.0 },
             open_started: false,
+            surface_height: if animations {
+                PANEL_START_HEIGHT as u32
+            } else {
+                PANEL_HEIGHT as u32
+            },
+            pending_wheel_pixels: None,
+            recent_wheel_lines: None,
             power_reveal: 0.0,
             power_error: None,
             cursor: None,
@@ -513,7 +560,11 @@ impl Launcher {
         match message {
             Message::WindowOpened => {
                 self.open_started = true;
+                if !self.animations {
+                    self.open_reveal = 1.0;
+                }
                 self.animation_tick = None;
+                self.surface_height = self.open_surface_height();
                 iced::widget::operation::focus(INPUT_ID)
             }
             Message::FocusInput => {
@@ -620,6 +671,13 @@ impl Launcher {
                 self.close_folder();
                 Task::none()
             }
+            Message::DeleteFolder => {
+                if self.consume_suppressed_click() || self.power_menu {
+                    return Task::none();
+                }
+                self.delete_open_folder();
+                Task::none()
+            }
             Message::StartFolderRename => {
                 if self.consume_suppressed_click() || self.power_menu {
                     return Task::none();
@@ -665,16 +723,20 @@ impl Launcher {
                 }
             }
             Message::ScrollBy(delta) => {
-                if self.power_menu {
-                    return Task::none();
+                if !self.power_menu {
+                    self.scroll_by_pixels(delta);
                 }
-                if self
-                    .cursor
-                    .is_some_and(|point| self.pointer_in_tile_area(point))
-                {
-                    self.scroll_tiles_by(delta);
-                } else {
-                    self.scroll_list_by(delta);
+                Task::none()
+            }
+            Message::WheelPixels(delta) => {
+                if !self.power_menu && delta != 0.0 {
+                    self.handle_wheel_pixels(delta);
+                }
+                Task::none()
+            }
+            Message::WheelLines(lines) => {
+                if !self.power_menu && lines != 0.0 {
+                    self.handle_wheel_lines(lines);
                 }
                 Task::none()
             }
@@ -731,8 +793,16 @@ impl Launcher {
                     return Task::none();
                 }
                 self.animation_tick = Some(now);
+                let previous_height = self.surface_height;
                 self.advance_animations(dt.min(Duration::from_millis(64)));
-                Task::none()
+                if self.surface_height != previous_height {
+                    Task::done(Message::SizeChange((
+                        PANEL_WIDTH as u32,
+                        self.surface_height,
+                    )))
+                } else {
+                    Task::none()
+                }
             }
             // Layer-shell control messages generated by `to_layer_message`
             // are handled by the runtime.
@@ -755,6 +825,31 @@ impl Launcher {
         self.reset_tile_scroll();
         self.clamp_tile_scroll();
         self.ensure_icons();
+    }
+
+    /// Removes the currently open folder from the tile layout. Its apps stay
+    /// in the catalog and can be pinned again from the application list.
+    fn delete_open_folder(&mut self) {
+        let Some(index) = self.active_folder() else {
+            return;
+        };
+        if index >= self.tile_records.len() {
+            return;
+        }
+        self.tile_records.remove(index);
+        if self.tile_records.is_empty() {
+            if let Err(err) = self.tiles.reset() {
+                eprintln!(
+                    "[lumen-launcher] failed to remove {}: {err}",
+                    self.tiles.path().display()
+                );
+            }
+            self.close_folder();
+            self.rebuild_tiles();
+        } else {
+            self.close_folder();
+        }
+        self.after_tile_change();
     }
 
     fn commit_folder_rename(&mut self) {
@@ -1195,7 +1290,7 @@ impl Launcher {
 
     fn open_power_menu(&mut self) {
         self.power_menu = true;
-        self.power_reveal = 0.0;
+        self.power_reveal = if self.animations { 0.0 } else { 1.0 };
         self.power_error = None;
         self.animation_tick = None;
         self.drag = None;
@@ -1209,16 +1304,17 @@ impl Launcher {
     }
 
     fn scroll_animating(&self) -> bool {
-        (self.list_scroll - self.list_scroll_target).abs() > f32::EPSILON
-            || (self.tile_scroll - self.tile_scroll_target).abs() > f32::EPSILON
+        self.animations
+            && ((self.list_scroll - self.list_scroll_target).abs() > f32::EPSILON
+                || (self.tile_scroll - self.tile_scroll_target).abs() > f32::EPSILON)
     }
 
     fn power_animating(&self) -> bool {
-        self.power_menu && self.power_reveal < 1.0
+        self.animations && self.power_menu && self.power_reveal < 1.0
     }
 
     fn open_animating(&self) -> bool {
-        self.open_started && self.open_reveal < 1.0
+        self.animations && self.open_started && self.open_reveal < 1.0
     }
 
     fn animation_running(&self) -> bool {
@@ -1229,7 +1325,10 @@ impl Launcher {
         let max = self.max_scroll();
         let was_idle = !self.animation_running();
         self.list_scroll_target = (self.list_scroll_target - delta).clamp(0.0, max);
-        if was_idle {
+        if !self.animations {
+            self.list_scroll = self.list_scroll_target;
+            self.animation_tick = None;
+        } else if was_idle {
             self.list_scroll = self.list_scroll.clamp(0.0, max);
             self.animation_tick = None;
         }
@@ -1239,11 +1338,79 @@ impl Launcher {
         let max = self.tile_max_scroll();
         let was_idle = !self.animation_running();
         self.tile_scroll_target = (self.tile_scroll_target - delta).clamp(0.0, max);
-        if was_idle {
+        if !self.animations {
+            self.tile_scroll = self.tile_scroll_target;
+            self.animation_tick = None;
+        } else if was_idle {
             self.tile_scroll = self.tile_scroll.clamp(0.0, max);
             self.animation_tick = None;
         }
         self.ensure_icons();
+    }
+
+    /// Scrolls whichever pane is under the pointer by a pixel delta
+    /// (positive scrolls up).
+    fn scroll_by_pixels(&mut self, delta: f32) {
+        if delta == 0.0 {
+            return;
+        }
+        if self
+            .cursor
+            .is_some_and(|point| self.pointer_in_tile_area(point))
+        {
+            self.scroll_tiles_by(delta);
+        } else {
+            self.scroll_list_by(delta);
+        }
+    }
+
+    /// Handles a continuous pixel scroll event. A pointer wheel notch also
+    /// produces a continuous event alongside its discrete line event; the
+    /// pixel delta is applied now and reconciled when the line arrives.
+    fn handle_wheel_pixels(&mut self, delta: f32) {
+        let now = Instant::now();
+        if let Some(recent) = self.recent_wheel_lines {
+            let elapsed = now.saturating_duration_since(recent.at);
+            let duplicate = elapsed <= WHEEL_PAIR_WINDOW
+                && same_sign(delta, recent.delta)
+                && delta.abs() <= (recent.delta.abs() * 0.5).max(1.5);
+            if duplicate {
+                self.recent_wheel_lines = None;
+                return;
+            }
+            self.recent_wheel_lines = None;
+        }
+        self.scroll_by_pixels(delta);
+        self.pending_wheel_pixels = Some(WheelSample { at: now, delta });
+    }
+
+    /// Handles a discrete wheel notch, subtracting a matching continuous
+    /// pixel delta that was already applied in the same event batch.
+    fn handle_wheel_lines(&mut self, lines: f32) {
+        let now = Instant::now();
+        let line_delta = lines * WHEEL_LINE_PIXELS;
+        let mut delta = line_delta;
+        if let Some(pending) = self.pending_wheel_pixels.take() {
+            let elapsed = now.saturating_duration_since(pending.at);
+            if elapsed <= WHEEL_PAIR_WINDOW && same_sign(pending.delta, line_delta) {
+                delta = if pending.delta.abs() < line_delta.abs() {
+                    line_delta - pending.delta
+                } else {
+                    0.0
+                };
+            }
+        }
+        if delta != 0.0 {
+            self.scroll_by_pixels(delta);
+        }
+        self.recent_wheel_lines = Some(WheelSample {
+            at: now,
+            delta: line_delta,
+        });
+    }
+
+    fn open_surface_height(&self) -> u32 {
+        open_surface_height(self.open_reveal)
     }
 
     /// Advances smooth scrolling and the flyout reveal by one frame.
@@ -1255,6 +1422,7 @@ impl Launcher {
         if self.open_started && self.open_reveal < 1.0 {
             self.open_reveal = (self.open_reveal + seconds / OPEN_REVEAL_DURATION).min(1.0);
         }
+        self.surface_height = self.open_surface_height();
         if self.power_menu && self.power_reveal < 1.0 {
             self.power_reveal = (self.power_reveal + seconds / POWER_REVEAL_DURATION).min(1.0);
         }
@@ -1504,8 +1672,13 @@ impl Launcher {
     }
 
     fn pointer_in_folder_rename_field(&self, point: Point) -> bool {
-        let left = RAIL_WIDTH + LIST_WIDTH + 44.0;
-        let right = PANEL_WIDTH - 40.0;
+        let left = self.tile_area_left() + FOLDER_HEADER_PADDING_LEFT + FOLDER_ACTION_SIZE + 8.0;
+        let right = PANEL_WIDTH
+            - FOLDER_HEADER_PADDING_RIGHT
+            - FOLDER_COUNT_WIDTH
+            - 8.0
+            - FOLDER_ACTION_SIZE
+            - 8.0;
         point.x >= left && point.x <= right && point.y >= 0.0 && point.y <= FOLDER_HEADER
     }
 
@@ -2060,19 +2233,21 @@ impl Launcher {
                     .into()
             }
         };
-        let open_reveal = ease_out_cubic(self.open_reveal.clamp(0.0, 1.0));
-        let open_slide = OPEN_SLIDE * (1.0 - open_reveal);
-        // A negative clip offset moves the full-height panel down while the
-        // surface viewport clips its bottom edge, so the menu slides up from
-        // behind the taskbar without changing its layout size.
-        let panel: Element<'_, Message> = ScrollClip::new(
+        // The layer surface starts shorter and grows to PANEL_HEIGHT while
+        // the menu opens. The content keeps its full height and is clipped by
+        // the viewport, so the bottom-anchored surface reveals the menu from
+        // behind the taskbar without exposing an unpainted strip.
+        let content: Element<'_, Message> = ScrollClip::new(
             container(body)
                 .width(Length::Fill)
-                .height(Length::Fixed(PANEL_HEIGHT))
-                .style(panel_style),
-            -open_slide,
+                .height(Length::Fixed(PANEL_HEIGHT)),
+            0.0,
         )
         .into();
+        let panel: Element<'_, Message> = stack(vec![content, PanelBorder.into()])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
         if self.power_menu {
             let scrim = mouse_area(
                 container(space())
@@ -2227,7 +2402,6 @@ impl Launcher {
         container(content)
             .width(Length::Fixed(RAIL_WIDTH))
             .height(Length::Fill)
-            .style(rail_style)
             .into()
     }
 
@@ -2407,12 +2581,10 @@ impl Launcher {
                 .align_x(Alignment::Start)
                 .align_y(Alignment::Start),
         );
-        let scrollbar = canvas(TileScrollbar {
+        let scrollbar = TileScrollbar {
             metrics: self.scrollbar_metrics(),
             active: self.scrollbar_drag.is_some(),
-        })
-        .width(Length::Fixed(TILE_GUTTER))
-        .height(Length::Fill);
+        };
         row![left, scrollbar]
             .width(Length::Fill)
             .height(Length::Fill)
@@ -2459,10 +2631,28 @@ impl Launcher {
                 .align_x(Alignment::Center)
                 .align_y(Alignment::Center),
         )
-        .width(Length::Fixed(32.0))
-        .height(Length::Fixed(32.0))
+        .width(Length::Fixed(FOLDER_ACTION_SIZE))
+        .height(Length::Fixed(FOLDER_ACTION_SIZE))
         .padding(Padding::ZERO)
         .on_press(Message::CloseFolder)
+        .style(rail_button_style);
+        let trash_icon = canvas(RailIcon::new(
+            RailIconKind::Trash,
+            Color::from_rgb8(0xe6, 0xe6, 0xe6),
+        ))
+        .width(Length::Fixed(16.0))
+        .height(Length::Fixed(16.0));
+        let trash = button(
+            container(trash_icon)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+        )
+        .width(Length::Fixed(FOLDER_ACTION_SIZE))
+        .height(Length::Fixed(FOLDER_ACTION_SIZE))
+        .padding(Padding::ZERO)
+        .on_press(Message::DeleteFolder)
         .style(rail_button_style);
         let title: Element<'_, Message> = if rename_active {
             text_input("Папка", rename_value)
@@ -2504,24 +2694,28 @@ impl Launcher {
             .into()
         };
         let mut header_row = row![back].spacing(8).align_y(Alignment::Center);
-        header_row = header_row.push(title);
+        header_row = header_row.push(title).push(trash);
         if !rename_active {
             header_row = header_row.push(space().width(Length::Fill));
         }
         header_row = header_row.push(
-            text(format!("{count}"))
-                .size(11)
-                .font(UI_FONT)
-                .color(muted()),
+            container(
+                text(format!("{count}"))
+                    .size(11)
+                    .font(UI_FONT)
+                    .color(muted()),
+            )
+            .width(Length::Fixed(FOLDER_COUNT_WIDTH))
+            .align_x(Alignment::End),
         );
         container(header_row)
             .width(Length::Fill)
             .height(Length::Fixed(FOLDER_HEADER))
             .padding(Padding {
                 top: 8.0,
-                right: 14.0,
+                right: FOLDER_HEADER_PADDING_RIGHT,
                 bottom: 0.0,
-                left: 4.0,
+                left: FOLDER_HEADER_PADDING_LEFT,
             })
             .align_y(Alignment::Center)
             .into()
@@ -2848,8 +3042,22 @@ impl<'a> Widget<Message, Theme, Renderer> for ScrollClip<'a> {
         let Some(clipped) = bounds.intersection(viewport) else {
             return;
         };
+        // iced diffs damage per primitive inside a layer. While scrolling, all
+        // tiles move at once, which fragments damage into dozens of small
+        // rectangles and replays the layer for each one. Nudging the clip
+        // bounds by a sub-pixel amount derived from the offset makes the
+        // layer bounds change each animated frame, so iced reports one damage
+        // rectangle for the whole viewport instead. The rasterized clip mask
+        // is unchanged.
+        let clip = Rectangle::new(
+            clipped.position(),
+            Size::new(
+                clipped.width + 0.001 * self.offset.abs().fract(),
+                clipped.height,
+            ),
+        );
         let child_layout = layout.child(0);
-        renderer.with_layer(clipped, |renderer| {
+        renderer.with_layer(clip, |renderer| {
             self.content.as_widget().draw(
                 &tree.children[0],
                 renderer,
@@ -2869,6 +3077,72 @@ impl<'a> From<ScrollClip<'a>> for Element<'a, Message> {
     }
 }
 
+/// Draws the 1 px Start panel frame as four thin quads. Keeping the frame as
+/// small quads (instead of a full-panel styled background) keeps partial
+/// repaints cheap, while the compositor clears the rest of the surface with
+/// the panel colour.
+struct PanelBorder;
+
+impl Widget<Message, Theme, Renderer> for PanelBorder {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(
+        &mut self,
+        _tree: &mut Tree,
+        _renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        layout::Node::new(limits.resolve(Length::Fill, Length::Fill, Size::ZERO))
+    }
+
+    fn draw(
+        &self,
+        _tree: &Tree,
+        renderer: &mut Renderer,
+        _theme: &Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        if bounds.width <= 0.0 || bounds.height <= 0.0 {
+            return;
+        }
+        let color = Color::from_rgb8(0x38, 0x38, 0x38);
+        let edges = [
+            Rectangle::new(bounds.position(), Size::new(bounds.width, 1.0)),
+            Rectangle::new(
+                Point::new(bounds.x, bounds.y + bounds.height - 1.0),
+                Size::new(bounds.width, 1.0),
+            ),
+            Rectangle::new(bounds.position(), Size::new(1.0, bounds.height)),
+            Rectangle::new(
+                Point::new(bounds.x + bounds.width - 1.0, bounds.y),
+                Size::new(1.0, bounds.height),
+            ),
+        ];
+        for edge in edges {
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds: edge,
+                    snap: true,
+                    ..renderer::Quad::default()
+                },
+                Background::Color(color),
+            );
+        }
+    }
+}
+
+impl From<PanelBorder> for Element<'_, Message> {
+    fn from(border: PanelBorder) -> Self {
+        Self::new(border)
+    }
+}
+
 fn folder_label(record: &TileRecord) -> String {
     let name = record.name.trim();
     if name.is_empty() {
@@ -2884,39 +3158,73 @@ struct TileScrollbar {
     active: bool,
 }
 
-impl<Message> canvas::Program<Message> for TileScrollbar {
-    type State = ();
+impl Widget<Message, Theme, Renderer> for TileScrollbar {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fixed(TILE_GUTTER), Length::Fill)
+    }
+
+    fn layout(
+        &mut self,
+        _tree: &mut Tree,
+        _renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        layout::atomic(limits, self.size().width, self.size().height)
+    }
 
     fn draw(
         &self,
-        _state: &(),
-        renderer: &Renderer,
+        _tree: &Tree,
+        renderer: &mut Renderer,
         _theme: &Theme,
-        bounds: Rectangle,
-        _cursor: iced::mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        frame.fill_rectangle(Point::ORIGIN, bounds.size(), Color::TRANSPARENT);
-        if let Some(metrics) = self.metrics {
-            let x = ((bounds.width - SCROLLBAR_WIDTH) / 2.0).max(0.0);
-            let track = Color::from_rgba(1.0, 1.0, 1.0, 0.07);
-            let thumb = if self.active {
-                Color::from_rgba(1.0, 1.0, 1.0, 0.78)
-            } else {
-                Color::from_rgba(1.0, 1.0, 1.0, 0.42)
-            };
-            frame.fill_rectangle(
-                Point::new(x, metrics.track_top),
-                iced::Size::new(SCROLLBAR_WIDTH, metrics.track_height),
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+        let Some(metrics) = self.metrics else {
+            return;
+        };
+        let bounds = layout.bounds();
+        let x = bounds.x + ((bounds.width - SCROLLBAR_WIDTH) / 2.0).max(0.0);
+        let track = Color::from_rgba(1.0, 1.0, 1.0, 0.07);
+        let thumb = if self.active {
+            Color::from_rgba(1.0, 1.0, 1.0, 0.78)
+        } else {
+            Color::from_rgba(1.0, 1.0, 1.0, 0.42)
+        };
+        let bars = [
+            (
+                Rectangle::new(
+                    Point::new(x, bounds.y + metrics.track_top),
+                    Size::new(SCROLLBAR_WIDTH, metrics.track_height),
+                ),
                 track,
-            );
-            frame.fill_rectangle(
-                Point::new(x, metrics.thumb_top),
-                iced::Size::new(SCROLLBAR_WIDTH, metrics.thumb_height),
+            ),
+            (
+                Rectangle::new(
+                    Point::new(x, bounds.y + metrics.thumb_top),
+                    Size::new(SCROLLBAR_WIDTH, metrics.thumb_height),
+                ),
                 thumb,
+            ),
+        ];
+        for (rect, color) in bars {
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds: rect,
+                    snap: true,
+                    ..renderer::Quad::default()
+                },
+                Background::Color(color),
             );
         }
-        vec![frame.into_geometry()]
+    }
+}
+
+impl From<TileScrollbar> for Element<'_, Message> {
+    fn from(scrollbar: TileScrollbar) -> Self {
+        Self::new(scrollbar)
     }
 }
 
@@ -3045,6 +3353,19 @@ fn ease_out_cubic(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
+/// Height of the launcher surface for the given slide-in progress. Growing
+/// the bottom-anchored layer surface reveals the menu from behind the taskbar
+/// without ever exposing an unpainted strip.
+fn open_surface_height(reveal: f32) -> u32 {
+    let progress = ease_out_cubic(reveal);
+    let height = PANEL_HEIGHT - OPEN_SLIDE * (1.0 - progress);
+    (height.round() as u32).clamp(PANEL_START_HEIGHT as u32, PANEL_HEIGHT as u32)
+}
+
+fn same_sign(left: f32, right: f32) -> bool {
+    (left > 0.0 && right > 0.0) || (left < 0.0 && right < 0.0)
+}
+
 /// Moves `current` toward `target`, snapping when close enough. Returns
 /// `true` while a visible movement is still in progress.
 fn approach(current: &mut f32, target: f32, response: f32) -> bool {
@@ -3097,13 +3418,11 @@ fn window_event(
         iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
             Some(Message::PointerReleased)
         }
-        iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
-            let y = match delta {
-                ScrollDelta::Lines { y, .. } => y * ROW_HEIGHT * 3.0,
-                ScrollDelta::Pixels { y, .. } => y,
-            };
-            Some(Message::ScrollBy(y))
-        }
+        iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => match delta {
+            ScrollDelta::Lines { y, .. } if y != 0.0 => Some(Message::WheelLines(y)),
+            ScrollDelta::Pixels { y, .. } if y != 0.0 => Some(Message::WheelPixels(y)),
+            _ => None,
+        },
         iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, .. }) => {
             match key.as_ref() {
                 Key::Named(Named::Escape) => Some(Message::Dismiss),
@@ -3240,26 +3559,6 @@ fn muted() -> Color {
 
 fn danger() -> Color {
     Color::from_rgb8(0xff, 0x8a, 0x80)
-}
-
-fn panel_style(_theme: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(Color::from_rgb8(0x24, 0x24, 0x24))),
-        text_color: Some(Color::WHITE),
-        border: Border {
-            color: Color::from_rgb8(0x38, 0x38, 0x38),
-            width: 1.0,
-            radius: 0.0.into(),
-        },
-        ..container::Style::default()
-    }
-}
-
-fn rail_style(_theme: &Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(Color::from_rgb8(0x24, 0x24, 0x24))),
-        ..container::Style::default()
-    }
 }
 
 fn rail_button_style(_theme: &Theme, status: button::Status) -> button::Style {
@@ -3593,6 +3892,7 @@ mod tests {
         let config = Config::default();
         let mut state = Launcher {
             launcher_config: config.launcher.clone(),
+            animations: true,
             source: Source::Applications,
             pinned_ranks: pinned_ranks(&catalog, pinned),
             favorite_ids: Vec::new(),
@@ -3618,6 +3918,9 @@ mod tests {
             power_menu: false,
             open_reveal: 1.0,
             open_started: true,
+            surface_height: PANEL_HEIGHT as u32,
+            pending_wheel_pixels: None,
+            recent_wheel_lines: None,
             power_reveal: 0.0,
             power_error: None,
             cursor: None,
@@ -3729,6 +4032,7 @@ mod tests {
         let config = Config::default();
         let mut state = Launcher {
             launcher_config: config.launcher.clone(),
+            animations: true,
             source: Source::Dmenu(vec![
                 "first line".to_string(),
                 "second line".to_string(),
@@ -3758,6 +4062,9 @@ mod tests {
             power_menu: false,
             open_reveal: 1.0,
             open_started: true,
+            surface_height: PANEL_HEIGHT as u32,
+            pending_wheel_pixels: None,
+            recent_wheel_lines: None,
             power_reveal: 0.0,
             power_error: None,
             cursor: None,
@@ -3882,22 +4189,35 @@ mod tests {
     }
 
     #[test]
-    fn open_slide_animates_and_stops_at_rest() {
+    fn open_slide_animates_surface_height_and_stops_at_rest() {
         let mut state = state_with(catalog_n(2), &[], "", "open-reveal");
         assert_eq!(state.open_reveal, 1.0);
+        assert_eq!(state.surface_height, PANEL_HEIGHT as u32);
         assert!(!state.animation_running());
         state.open_started = false;
         state.open_reveal = 0.0;
         assert!(!state.animation_running());
         let _ = state.update(Message::WindowOpened);
         assert_eq!(state.open_reveal, 0.0);
+        assert_eq!(state.surface_height, PANEL_START_HEIGHT as u32);
+        assert_eq!(
+            open_surface_height(0.0),
+            app_start_height(),
+            "slide-in starts at the initial surface height"
+        );
+        assert_eq!(open_surface_height(1.0), PANEL_HEIGHT as u32);
         state.animation_tick = None;
         assert!(state.animation_running());
         state.advance_animations(Duration::from_millis(16));
         assert!(state.open_reveal > 0.0 && state.open_reveal < 1.0);
-        let first = state.open_reveal;
+        assert!(state.surface_height > PANEL_START_HEIGHT as u32);
+        assert!(state.surface_height < PANEL_HEIGHT as u32);
+        let first_reveal = state.open_reveal;
+        let first_height = state.surface_height;
         state.advance_animations(Duration::from_millis(16));
-        assert!(state.open_reveal > first && state.open_reveal < 1.0);
+        assert!(state.open_reveal > first_reveal && state.open_reveal < 1.0);
+        assert!(state.surface_height >= first_height);
+        assert!(state.surface_height < PANEL_HEIGHT as u32);
         for _ in 0..120 {
             if !state.animation_running() {
                 break;
@@ -3905,9 +4225,123 @@ mod tests {
             state.advance_animations(Duration::from_millis(16));
         }
         assert_eq!(state.open_reveal, 1.0);
+        assert_eq!(state.surface_height, PANEL_HEIGHT as u32);
         assert!(!state.animation_running());
         assert!(state.animation_tick.is_none());
         let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
+    }
+
+    fn app_start_height() -> u32 {
+        (PANEL_HEIGHT - OPEN_SLIDE) as u32
+    }
+
+    #[test]
+    fn disabled_animations_open_scroll_and_power_instantly() {
+        let mut state = state_with(catalog_n(40), &[], "", "no-anim");
+        state.animations = false;
+        state.open_started = false;
+        state.open_reveal = 0.0;
+        state.surface_height = PANEL_START_HEIGHT as u32;
+        let _ = state.update(Message::WindowOpened);
+        assert_eq!(state.open_reveal, 1.0);
+        assert_eq!(state.surface_height, PANEL_HEIGHT as u32);
+        assert!(!state.animation_running());
+
+        let _ = state.update(Message::CursorMoved(Point::new(
+            RAIL_WIDTH + LIST_WIDTH + 120.0,
+            300.0,
+        )));
+        let _ = state.update(Message::ScrollBy(-180.0));
+        assert_eq!(state.tile_scroll, state.tile_scroll_target);
+        assert!(state.tile_scroll > 0.0);
+        assert!(!state.animation_running());
+        assert!(state.animation_tick.is_none());
+
+        let _ = state.update(Message::TogglePowerMenu);
+        assert!(state.power_menu);
+        assert_eq!(state.power_reveal, 1.0);
+        assert!(!state.animation_running());
+        let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
+        let _ = std::fs::remove_dir_all(state.tiles.path().parent().expect("temp dir"));
+    }
+
+    fn wheel_event(delta: iced::mouse::ScrollDelta) -> Option<Message> {
+        window_event(
+            iced::Event::Mouse(iced::mouse::Event::WheelScrolled { delta }),
+            iced::event::Status::Ignored,
+            iced::window::Id::unique(),
+        )
+    }
+
+    #[test]
+    fn wheel_notch_deduplicates_paired_pixel_and_line_events() {
+        let mut state = state_with(catalog_n(30), &[], "", "wheel-dedupe");
+        let _ = state.update(Message::CursorMoved(Point::new(
+            RAIL_WIDTH + LIST_WIDTH + 120.0,
+            300.0,
+        )));
+        // One wheel notch arrives as a zero pixel event, continuous pixels and
+        // a discrete line event in the same compositor batch.
+        assert!(
+            wheel_event(iced::mouse::ScrollDelta::Pixels { x: 0.0, y: 0.0 }).is_none(),
+            "zero pixel deltas must be dropped"
+        );
+        let pixels = wheel_event(iced::mouse::ScrollDelta::Pixels { x: 0.0, y: -1.0 })
+            .expect("continuous pixels");
+        let lines =
+            wheel_event(iced::mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 }).expect("discrete");
+        assert!(matches!(pixels, Message::WheelPixels(_)));
+        assert!(matches!(lines, Message::WheelLines(_)));
+        let _ = state.update(pixels);
+        let _ = state.update(lines);
+        assert!(
+            (state.tile_scroll_target - WHEEL_LINE_PIXELS).abs() < 0.01,
+            "one notch should scroll {} px, got {}",
+            WHEEL_LINE_PIXELS,
+            state.tile_scroll_target
+        );
+        state.advance_animations(Duration::from_millis(16));
+        let _ = state.update(Message::WheelPixels(-1.0));
+        assert!(
+            (state.tile_scroll_target - WHEEL_LINE_PIXELS).abs() < 0.01,
+            "a duplicate pixel event after the line event must be ignored"
+        );
+        settle_scroll(&mut state);
+        assert!((state.tile_scroll - WHEEL_LINE_PIXELS).abs() < 0.01);
+        let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
+        let _ = std::fs::remove_dir_all(state.tiles.path().parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn touchpad_pixel_scrolling_and_expanded_columns_stay_smooth() {
+        let mut state = state_with(catalog_n(60), &[], "", "wheel-pixels");
+        let _ = state.update(Message::CursorMoved(Point::new(
+            RAIL_WIDTH + LIST_WIDTH + 120.0,
+            300.0,
+        )));
+        let _ = state.update(Message::WheelPixels(-3.0));
+        let _ = state.update(Message::WheelPixels(-4.0));
+        assert!(
+            (state.tile_scroll_target - 7.0).abs() < 0.01,
+            "touchpad pixels should apply directly"
+        );
+        settle_scroll(&mut state);
+        assert!((state.tile_scroll - 7.0).abs() < 0.01);
+
+        let _ = state.update(Message::ToggleList);
+        assert_eq!(state.tile_columns(), TILE_COLUMNS_WIDE);
+        state.reset_tile_scroll();
+        state.animation_tick = None;
+        let _ = state.update(Message::WheelPixels(-1.0));
+        let _ = state.update(Message::WheelLines(-1.0));
+        assert!(
+            (state.tile_scroll_target - WHEEL_LINE_PIXELS).abs() < 0.01,
+            "expanded columns should use the same one-notch scroll distance"
+        );
+        settle_scroll(&mut state);
+        assert!((state.tile_scroll - WHEEL_LINE_PIXELS).abs() < 0.01);
+        let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
+        let _ = std::fs::remove_dir_all(state.tiles.path().parent().expect("temp dir"));
     }
 
     #[test]
@@ -4431,6 +4865,88 @@ mod tests {
         assert_eq!(state.tile_records[0].apps, ["app-01"]);
         assert!(state.tile_records[0].name.is_empty());
         assert_eq!(state.tile_records[1].apps, ["app-02", "app-00"]);
+        let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
+        let _ = std::fs::remove_dir_all(state.tiles.path().parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn deleting_open_folder_removes_record_closes_view_and_persists() {
+        let mut state = state_with(catalog_n(40), &[], "", "folder-delete");
+        let mut records = vec![TileRecord {
+            apps: (0..25).map(|index| format!("app-{index:02}")).collect(),
+            name: "Работа".to_string(),
+        }];
+        for index in 25..40 {
+            records.push(TileRecord {
+                apps: vec![format!("app-{index:02}")],
+                name: String::new(),
+            });
+        }
+        state.tile_records = records;
+        let _ = state.update(Message::CursorMoved(Point::new(500.0, 300.0)));
+        // Open the folder to make the delete action valid, then scroll it.
+        let _ = state.update(Message::OpenFolder(0));
+        assert_eq!(state.folder_open, Some(0));
+        let _ = state.update(Message::ScrollBy(-200.0));
+        settle_scroll(&mut state);
+        assert!(state.tile_scroll > 0.0);
+
+        let _ = state.update(Message::DeleteFolder);
+        assert_eq!(state.tile_records.len(), 15);
+        assert!(state.tile_records.iter().all(|record| !record.is_folder()));
+        assert!(state.tile_records.iter().all(|record| {
+            !record
+                .apps
+                .iter()
+                .any(|id| id == "app-00" || id == "app-24")
+        }));
+        assert_eq!(state.folder_open, None);
+        assert!(state.folder_rename.is_none());
+        assert_eq!(state.tile_scroll, 0.0);
+        assert_eq!(state.tile_scroll_target, 0.0);
+        // The folder's apps stay available in the catalog and application list.
+        assert!(state.resolve_app("app-00").is_some());
+        assert!(state.resolve_app("app-24").is_some());
+        assert!(state.rows.len() >= 40);
+
+        let saved = TileStore::load(state.tiles.path().to_path_buf());
+        let records = saved.records().expect("saved tile layout");
+        assert_eq!(records.len(), 15);
+        assert!(records.iter().all(|record| !record.is_folder()));
+        assert!(records.iter().all(|record| record.apps != ["app-00"]));
+
+        // Deleting again without an open folder is a no-op.
+        let _ = state.update(Message::DeleteFolder);
+        assert_eq!(state.tile_records.len(), 15);
+        let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
+        let _ = std::fs::remove_dir_all(state.tiles.path().parent().expect("temp dir"));
+    }
+
+    #[test]
+    fn deleting_the_only_folder_returns_to_individual_tiles() {
+        let mut state = state_with(catalog_n(3), &[], "", "folder-delete-only");
+        state.tile_records = vec![TileRecord {
+            apps: vec![
+                "app-00".to_string(),
+                "app-01".to_string(),
+                "app-02".to_string(),
+            ],
+            name: "Все".to_string(),
+        }];
+        state.folder_open = Some(0);
+        let _ = state.update(Message::DeleteFolder);
+        assert_eq!(state.folder_open, None);
+        assert_eq!(state.tile_records.len(), 3);
+        assert!(state.tile_records.iter().all(|record| !record.is_folder()));
+        let mut apps: Vec<String> = state
+            .tile_records
+            .iter()
+            .flat_map(|record| record.apps.iter().cloned())
+            .collect();
+        apps.sort();
+        assert_eq!(apps, ["app-00", "app-01", "app-02"]);
+        let saved = TileStore::load(state.tiles.path().to_path_buf());
+        assert_eq!(saved.records().expect("custom layout").len(), 3);
         let _ = std::fs::remove_dir_all(state.history.path().parent().expect("temp dir"));
         let _ = std::fs::remove_dir_all(state.tiles.path().parent().expect("temp dir"));
     }

@@ -124,7 +124,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     )
     .style(
         |_state: &Launcher, _theme: &iced::Theme| iced::theme::Style {
-            background_color: iced::Color::TRANSPARENT,
+            background_color: iced::Color::from_rgb8(0x24, 0x24, 0x24),
             text_color: iced::Color::WHITE,
         },
     )
@@ -149,7 +149,14 @@ pub fn layer_settings(config: &lumen_config::Config) -> LayerShellSettings {
         anchor: Anchor::Bottom | Anchor::Left,
         layer: Layer::Overlay,
         exclusive_zone: -1,
-        size: Some((app::PANEL_WIDTH as u32, app::PANEL_HEIGHT as u32)),
+        size: Some((
+            app::PANEL_WIDTH as u32,
+            if config.ui.animations {
+                app::PANEL_START_HEIGHT as u32
+            } else {
+                app::PANEL_HEIGHT as u32
+            },
+        )),
         margin: (
             0,
             0,
@@ -248,7 +255,7 @@ mod tests {
         assert_eq!(settings.exclusive_zone, -1);
         assert_eq!(
             settings.size,
-            Some((app::PANEL_WIDTH as u32, app::PANEL_HEIGHT as u32))
+            Some((app::PANEL_WIDTH as u32, app::PANEL_START_HEIGHT as u32))
         );
         assert_eq!(settings.margin, (0, 0, 40, 0));
         assert_eq!(

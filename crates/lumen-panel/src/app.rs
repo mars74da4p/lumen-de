@@ -21,6 +21,7 @@ use lumen_config::{Config, PanelPosition, Rgb};
 use lumen_apps::app_icons::{self, AppIcon};
 use lumen_apps::desktop;
 use lumen_apps::pinned::{PinnedApp, PinnedStore};
+use lumen_common::motion::{FRAME_INTERVAL, Fade};
 
 use crate::clock;
 use crate::icons::{
@@ -84,6 +85,13 @@ pub enum Message {
     UnpinApp(String),
     /// Close all windows of a grouped application.
     CloseTasks(Vec<u64>),
+    /// Pointer left a panel surface.
+    CursorLeft {
+        /// Panel surface the pointer left.
+        window: iced::window::Id,
+    },
+    /// Frame of a running hover transition.
+    AnimationTick,
     /// A pointer button was pressed on a panel surface.
     PanelPointerPressed {
         /// Surface that received the press.
@@ -175,6 +183,16 @@ struct PanelSlot {
     item: DragItem,
 }
 
+/// Stable identity of a panel element that supports an animated hover fade.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum HoverId {
+    Start,
+    Workspace(u64),
+    Pinned(String),
+    Task(u64),
+    MenuItem(usize),
+}
+
 /// In-progress taskbar drag gesture.
 #[derive(Debug, Clone)]
 struct PanelDrag {
@@ -226,6 +244,13 @@ pub struct Panel {
     tasks: Vec<TaskInfo>,
     /// User-defined order of unpinned running tasks on the panel.
     task_order: Vec<u64>,
+    /// Smooth hover highlight levels for bar and popup entries.
+    hover_fade: Fade<HoverId>,
+    /// Surface that currently owns the pointer, so hover keys ignore stale
+    /// cursor positions left behind on other outputs.
+    pointer_window: Option<iced::window::Id>,
+    /// Instant of the previous hover animation frame.
+    animation_tick: Option<Instant>,
     pinned: PinnedStore,
     /// Workspace each task belongs to, tracked from creation and activation
     /// (wlr-foreign-toplevel does not report the workspace directly).
@@ -259,6 +284,7 @@ impl Panel {
         let clock_text = clock::format_time(&now, &config.panel.clock.format);
         let date_text = format_date(&now, &config.panel.clock.date_format);
         let pinned = PinnedStore::load(config_path.with_file_name("pinned.toml"));
+        let animations = config.ui.animations;
         let mut app_icons = HashMap::new();
         for pin in pinned.apps() {
             let icon = app_icons::resolve_with(&pin.app_id, pin.desktop_id.as_deref());
@@ -275,6 +301,9 @@ impl Panel {
             tasks_handle: TasksHandle::spawn(),
             tasks: Vec::new(),
             task_order: Vec::new(),
+            hover_fade: Fade::new(animations),
+            pointer_window: None,
+            animation_tick: None,
             pinned,
             task_workspaces: HashMap::new(),
             workspaces_handle: WorkspacesHandle::spawn(),
@@ -316,7 +345,11 @@ impl Panel {
                 Task::none()
             }
             Message::ConfigChanged => self.reload_config(),
-            Message::PinnedChanged => self.reload_pinned(),
+            Message::PinnedChanged => {
+                let task = self.reload_pinned();
+                self.refresh_hover();
+                task
+            }
             Message::Launch => {
                 match spawn_launcher() {
                     Ok(mut child) => {
@@ -337,14 +370,19 @@ impl Panel {
                 if !is_menu && !self.windows.contains(&id) {
                     self.windows.push(id);
                 }
+                self.refresh_hover();
                 Task::none()
             }
             Message::WindowClosed(id) => {
                 self.windows.retain(|known| *known != id);
                 self.cursor.remove(&id);
+                if self.pointer_window == Some(id) {
+                    self.pointer_window = None;
+                }
                 if self.menu.as_ref().is_some_and(|menu| menu.window == id) {
                     self.menu = None;
                 }
+                self.refresh_hover();
                 Task::none()
             }
             Message::TasksUpdated(tasks) => {
@@ -364,6 +402,7 @@ impl Panel {
                     MenuTarget::Pinned(app_id) => !self.pinned.is_pinned(app_id),
                 });
                 let sync = self.schedule_workspace_sync();
+                self.refresh_hover();
                 if menu_missing {
                     Task::batch(vec![sync, self.close_task_menu()])
                 } else {
@@ -379,6 +418,7 @@ impl Panel {
             }
             Message::CursorMoved { window, position } => {
                 self.cursor.insert(window, position);
+                self.pointer_window = Some(window);
                 if let Some(drag) = &mut self.drag
                     && drag.window == window
                 {
@@ -387,6 +427,32 @@ impl Panel {
                         drag.active = true;
                         self.suppress_click = true;
                     }
+                }
+                self.refresh_hover();
+                Task::none()
+            }
+            Message::CursorLeft { window } => {
+                self.cursor.remove(&window);
+                if self.pointer_window == Some(window) {
+                    self.pointer_window = None;
+                }
+                self.refresh_hover();
+                Task::none()
+            }
+            Message::AnimationTick => {
+                let now = Instant::now();
+                let Some(last) = self.animation_tick else {
+                    self.animation_tick = Some(now);
+                    return Task::none();
+                };
+                let dt = now.saturating_duration_since(last);
+                if dt < Duration::from_millis(1) {
+                    return Task::none();
+                }
+                self.animation_tick = Some(now);
+                self.hover_fade.advance(dt.min(Duration::from_millis(64)));
+                if !self.hover_fade.animating() {
+                    self.animation_tick = None;
                 }
                 Task::none()
             }
@@ -482,6 +548,7 @@ impl Panel {
             Message::WorkspacesUpdated(workspaces) => {
                 self.workspaces = workspaces;
                 self.reconcile_task_workspaces(false);
+                self.refresh_hover();
                 self.schedule_workspace_sync()
             }
             Message::ActivateWorkspace(id) => {
@@ -561,10 +628,110 @@ impl Panel {
     }
 
     fn close_task_menu(&mut self) -> Task<Message> {
-        match self.menu.take() {
+        let task = match self.menu.take() {
             Some(menu) => Task::done(Message::RemoveWindow(menu.window)),
             None => Task::none(),
+        };
+        self.refresh_hover();
+        task
+    }
+
+    /// Recomputes the hovered bar/popup element from the latest pointer state.
+    fn refresh_hover(&mut self) {
+        let hovered = if let Some(menu) = &self.menu {
+            self.pointer_window
+                .filter(|window| *window == menu.window)
+                .and_then(|window| self.cursor.get(&window).copied())
+                .and_then(|position| self.menu_hover_at(menu, position))
+        } else {
+            self.pointer_window
+                .and_then(|window| self.cursor.get(&window).copied())
+                .and_then(|position| self.bar_hover_at(position))
+        };
+        self.hover_fade.set_target(hovered);
+        if self.hover_fade.animating() {
+            if self.animation_tick.is_none() {
+                self.animation_tick = Some(Instant::now());
+            }
+        } else {
+            self.animation_tick = None;
         }
+    }
+
+    fn menu_hover_at(&self, menu: &TaskMenu, position: Point) -> Option<HoverId> {
+        if position.x < 0.0 || position.x > TASK_MENU_WIDTH || position.y < 0.0 {
+            return None;
+        }
+        let local = position.y - TASK_MENU_PADDING;
+        if local < 0.0 {
+            return None;
+        }
+        let index = (local / TASK_MENU_ITEM_HEIGHT).floor() as usize;
+        (index < menu.items.len()).then_some(HoverId::MenuItem(index))
+    }
+
+    fn bar_hover_at(&self, position: Point) -> Option<HoverId> {
+        if !(0.0..=self.config.panel.height as f32).contains(&position.y) {
+            return None;
+        }
+        let active_workspace = self.active_workspace();
+        let visible: Vec<&TaskInfo> = self
+            .tasks
+            .iter()
+            .filter(|task| {
+                task_on_active_workspace(task.id, active_workspace, &self.task_workspaces)
+            })
+            .collect();
+        let unpinned = self.ordered_unpinned(&visible);
+        let mut x = 0.0_f32;
+        let mut rendered_workspaces = false;
+        for name in &self.config.panel.widgets.left {
+            match name.as_str() {
+                "launcher" => {
+                    if position.x >= x && position.x < x + START_BUTTON_WIDTH {
+                        return Some(HoverId::Start);
+                    }
+                    x += START_BUTTON_WIDTH;
+                }
+                "workspaces" => {
+                    if !self.workspaces.is_empty() {
+                        rendered_workspaces = true;
+                    }
+                    for workspace in &self.workspaces {
+                        if position.x >= x && position.x < x + WORKSPACE_BUTTON_WIDTH {
+                            return Some(HoverId::Workspace(workspace.id));
+                        }
+                        x += WORKSPACE_BUTTON_WIDTH;
+                    }
+                }
+                "tasks" => {
+                    let has_items = !self.pinned.apps().is_empty() || !unpinned.is_empty();
+                    if rendered_workspaces && has_items {
+                        x += ZONE_DIVIDER_WIDTH;
+                    }
+                    for pin in self.pinned.apps() {
+                        let running = visible.iter().any(|task| pin_matches_task(pin, task));
+                        let width = if running {
+                            TASK_BUTTON_WIDTH
+                        } else {
+                            PINNED_BUTTON_WIDTH
+                        };
+                        if position.x >= x && position.x < x + width {
+                            return Some(HoverId::Pinned(pin.app_id.clone()));
+                        }
+                        x += width;
+                    }
+                    for task in &unpinned {
+                        if position.x >= x && position.x < x + TASK_BUTTON_WIDTH {
+                            return Some(HoverId::Task(task.id));
+                        }
+                        x += TASK_BUTTON_WIDTH;
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     /// Tasks on the active workspace, in compositor order.
@@ -619,7 +786,7 @@ impl Panel {
                         .any(|task| !task_is_pinned(task, &self.pinned));
                     let has_items = !self.pinned.apps().is_empty() || has_unpinned;
                     if rendered_workspaces && has_items {
-                        x += 20.0;
+                        x += ZONE_DIVIDER_WIDTH;
                     }
                     return Some(x);
                 }
@@ -912,6 +1079,7 @@ impl Panel {
             items,
         });
         self.skip_menu_close = true;
+        self.refresh_hover();
         tasks.push(Task::done(Message::NewPopUp {
             settings,
             id: popup_id,
@@ -940,8 +1108,9 @@ impl Panel {
             snap: true,
         };
         let mut items = column![].width(Length::Fill);
-        for item in &menu.items {
-            items = items.push(task_menu_item(item, foreground, menu_background));
+        for (index, item) in menu.items.iter().enumerate() {
+            let hover = self.hover_fade.level(&HoverId::MenuItem(index));
+            items = items.push(task_menu_item(item, foreground, menu_background, hover));
         }
         container(items)
             .width(Length::Fill)
@@ -992,6 +1161,8 @@ impl Panel {
         );
         self.refresh_clock();
 
+        self.hover_fade.set_enabled(self.config.ui.animations);
+        self.refresh_hover();
         let old_panel = &old.panel;
         let new_panel = &self.config.panel;
         if old_panel.height != new_panel.height
@@ -1120,11 +1291,17 @@ impl Panel {
         let mut rendered_workspaces = false;
         for name in names {
             match name.as_str() {
-                "launcher" => row = row.push(start_button(accent, foreground)),
+                "launcher" => {
+                    let hover = self.hover_fade.level(&HoverId::Start);
+                    row = row.push(start_button(accent, foreground, hover));
+                }
                 "workspaces" => {
                     for (index, workspace) in self.workspaces.iter().enumerate() {
                         rendered_workspaces = true;
-                        row = row.push(workspace_button(workspace, index, foreground, accent));
+                        let hover = self.hover_fade.level(&HoverId::Workspace(workspace.id));
+                        row = row.push(workspace_button(
+                            workspace, index, foreground, accent, hover,
+                        ));
                     }
                 }
                 "tasks" => {
@@ -1161,6 +1338,7 @@ impl Panel {
                             .get(&pin.app_id)
                             .and_then(|icon| icon.as_ref());
                         let item = DragItem::Pinned(pin.app_id.clone());
+                        let hover = self.hover_fade.level(&HoverId::Pinned(pin.app_id.clone()));
                         row = row.push(pinned_button(
                             window,
                             pin,
@@ -1171,6 +1349,7 @@ impl Panel {
                             drag.is_none(),
                             drag.is_some_and(|drag| drag.item == item),
                             drop_item.as_ref() == Some(&item),
+                            hover,
                         ));
                     }
                     for task in unpinned {
@@ -1179,6 +1358,7 @@ impl Panel {
                             .get(&task.app_id)
                             .and_then(|icon| icon.as_ref());
                         let item = DragItem::Task(task.id);
+                        let hover = self.hover_fade.level(&HoverId::Task(task.id));
                         row = row.push(task_button(
                             window,
                             task,
@@ -1188,6 +1368,7 @@ impl Panel {
                             drag.is_none(),
                             drag.is_some_and(|drag| drag.item == item),
                             drop_item.as_ref() == Some(&item),
+                            hover,
                         ));
                     }
                 }
@@ -1290,7 +1471,7 @@ impl Panel {
             id: self.media_handle.id(),
             events: self.media_handle.events().clone(),
         };
-        Subscription::batch([
+        let mut subscriptions = vec![
             Subscription::run(clock_stream),
             Subscription::run_with(self.config_path.clone(), |path: &PathBuf| {
                 config_stream(path)
@@ -1305,7 +1486,11 @@ impl Panel {
             Subscription::run_with(status_key, |key| status_stream(key.events.clone())),
             Subscription::run_with(media_key, |key| media_stream(key.events.clone())),
             iced::event::listen_with(window_event),
-        ])
+        ];
+        if self.hover_fade.animating() {
+            subscriptions.push(iced::time::every(FRAME_INTERVAL).map(|_| Message::AnimationTick));
+        }
+        Subscription::batch(subscriptions)
     }
 }
 
@@ -1321,6 +1506,8 @@ const TASK_MENU_ITEM_HEIGHT: f32 = 34.0;
 const TASK_MENU_PADDING: f32 = 4.0;
 /// Width of the show-desktop strip at the far right of the panel.
 const SHOW_DESKTOP_WIDTH: f32 = 12.0;
+/// Total width of the divider between workspaces and task buttons.
+const ZONE_DIVIDER_WIDTH: f32 = 17.0;
 const WORKSPACE_BUTTON_WIDTH: f32 = 28.0;
 const WORKSPACE_LABEL_MAX_CHARS: usize = 3;
 /// Fixed width of the battery percentage slot (fits `100%`), so the tray
@@ -1426,13 +1613,14 @@ fn media_stream(
     })
 }
 
-fn start_button(accent: Color, foreground: Color) -> Element<'static, Message> {
+fn start_button(accent: Color, foreground: Color, hover: f32) -> Element<'static, Message> {
     let mark = canvas(LumenMark::new(accent))
         .width(Length::Fixed(MARK_SIZE))
         .height(Length::Fixed(MARK_SIZE));
     let start_logo = container(mark)
         .height(Length::Fill)
         .align_y(Alignment::Center);
+    let hover = hover.clamp(0.0, 1.0);
 
     button(start_logo)
         .padding([0, 16])
@@ -1440,13 +1628,17 @@ fn start_button(accent: Color, foreground: Color) -> Element<'static, Message> {
         .on_press(Message::Launch)
         .style(move |_theme: &Theme, status| button::Style {
             background: match status {
-                button::Status::Hovered => {
-                    Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.10)))
-                }
                 button::Status::Pressed => {
                     Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.18)))
                 }
-                button::Status::Active | button::Status::Disabled => None,
+                button::Status::Hovered | button::Status::Active | button::Status::Disabled => {
+                    (hover > 0.0).then_some(Background::Color(Color::from_rgba(
+                        1.0,
+                        1.0,
+                        1.0,
+                        0.10 * hover,
+                    )))
+                }
             },
             text_color: foreground,
             border: Border {
@@ -1497,16 +1689,10 @@ fn bar_button_style(
     foreground: Color,
     dragged: bool,
     drop_target: bool,
+    hover: Option<f32>,
 ) -> impl Fn(&Theme, button::Status) -> button::Style + Copy {
     move |_theme: &Theme, status| {
         let mut alpha: f32 = match status {
-            button::Status::Hovered => {
-                if active {
-                    0.22
-                } else {
-                    0.10
-                }
-            }
             button::Status::Pressed => {
                 if active {
                     0.26
@@ -1514,13 +1700,31 @@ fn bar_button_style(
                     0.18
                 }
             }
-            button::Status::Active | button::Status::Disabled => {
-                if active {
-                    0.16
-                } else {
-                    0.0
+            _ => match hover {
+                Some(level) => {
+                    let level = level.clamp(0.0, 1.0);
+                    let base = if active { 0.16 } else { 0.0 };
+                    let hot = if active { 0.22 } else { 0.10 };
+                    base + (hot - base) * level
                 }
-            }
+                None => match status {
+                    button::Status::Hovered => {
+                        if active {
+                            0.22
+                        } else {
+                            0.10
+                        }
+                    }
+                    button::Status::Active | button::Status::Disabled => {
+                        if active {
+                            0.16
+                        } else {
+                            0.0
+                        }
+                    }
+                    button::Status::Pressed => unreachable!("pressed handled above"),
+                },
+            },
         };
         if dragged {
             alpha = alpha.max(0.30);
@@ -1591,6 +1795,7 @@ fn workspace_button(
     index: usize,
     foreground: Color,
     accent: Color,
+    hover: f32,
 ) -> Element<'static, Message> {
     let active = workspace.active;
     let label_color = if workspace.urgent {
@@ -1632,7 +1837,13 @@ fn workspace_button(
         .height(Length::Fill)
         .padding([0, 0])
         .on_press(Message::ActivateWorkspace(id))
-        .style(bar_button_style(false, foreground, false, false))
+        .style(bar_button_style(
+            false,
+            foreground,
+            false,
+            false,
+            Some(hover),
+        ))
         .into()
 }
 
@@ -1646,6 +1857,7 @@ fn task_button(
     interactive: bool,
     dragged: bool,
     drop_target: bool,
+    hover: f32,
 ) -> Element<'static, Message> {
     let active = task.active && !task.minimized;
     let label_color = if task.minimized && !active {
@@ -1681,7 +1893,13 @@ fn task_button(
         .height(Length::Fill)
         .padding([0, 10])
         .on_press_maybe(interactive.then_some(Message::ActivateTask(id)))
-        .style(bar_button_style(active, foreground, dragged, drop_target));
+        .style(bar_button_style(
+            active,
+            foreground,
+            dragged,
+            drop_target,
+            Some(hover),
+        ));
     mouse_area(task_button)
         .on_right_press(Message::OpenTaskMenu { window, task: id })
         .into()
@@ -1700,6 +1918,7 @@ fn pinned_button(
     interactive: bool,
     dragged: bool,
     drop_target: bool,
+    hover: f32,
 ) -> Element<'static, Message> {
     let app_id = pin.app_id.clone();
     let running = !tasks.is_empty();
@@ -1715,7 +1934,13 @@ fn pinned_button(
             .height(Length::Fill)
             .padding([0, 0])
             .on_press_maybe(interactive.then_some(Message::ActivatePinned(app_id.clone())))
-            .style(bar_button_style(false, foreground, dragged, drop_target));
+            .style(bar_button_style(
+                false,
+                foreground,
+                dragged,
+                drop_target,
+                Some(hover),
+            ));
         return mouse_area(button)
             .on_right_press(Message::OpenPinnedMenu { window, app_id })
             .into();
@@ -1766,7 +1991,13 @@ fn pinned_button(
         .height(Length::Fill)
         .padding([0, 10])
         .on_press_maybe(interactive.then_some(Message::ActivatePinned(app_id.clone())))
-        .style(bar_button_style(active, foreground, dragged, drop_target));
+        .style(bar_button_style(
+            active,
+            foreground,
+            dragged,
+            drop_target,
+            Some(hover),
+        ));
     mouse_area(button)
         .on_right_press(Message::OpenPinnedMenu { window, app_id })
         .into()
@@ -1870,7 +2101,9 @@ fn task_menu_item(
     item: &MenuItem,
     foreground: Color,
     menu_background: Color,
+    hover: f32,
 ) -> Element<'static, Message> {
+    let hover = hover.clamp(0.0, 1.0);
     let icon = canvas(MenuIcon::new(item.icon, foreground, menu_background))
         .width(Length::Fixed(MENU_ICON_SIZE))
         .height(Length::Fixed(MENU_ICON_SIZE));
@@ -1889,13 +2122,17 @@ fn task_menu_item(
         .on_press(item.message.clone())
         .style(move |_theme: &Theme, status| button::Style {
             background: match status {
-                button::Status::Hovered => {
-                    Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.10)))
-                }
                 button::Status::Pressed => {
                     Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.18)))
                 }
-                button::Status::Active | button::Status::Disabled => None,
+                button::Status::Hovered | button::Status::Active | button::Status::Disabled => {
+                    (hover > 0.0).then_some(Background::Color(Color::from_rgba(
+                        1.0,
+                        1.0,
+                        1.0,
+                        0.10 * hover,
+                    )))
+                }
             },
             text_color: foreground,
             border: Border {
@@ -1945,7 +2182,7 @@ fn zone_divider() -> Element<'static, Message> {
     widget::row![
         widget::space::horizontal().width(8),
         container(widget::space::horizontal())
-            .width(1)
+            .width(ZONE_DIVIDER_WIDTH - 16.0)
             .height(18)
             .style(|_theme: &Theme| container::Style {
                 background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.18))),
@@ -2025,7 +2262,7 @@ fn media_button(
         .padding(0)
         .height(Length::Fill)
         .on_press(Message::ToggleMedia)
-        .style(bar_button_style(false, foreground, false, false))
+        .style(bar_button_style(false, foreground, false, false, None))
         .into()
 }
 
@@ -2090,6 +2327,7 @@ fn window_event(
         iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
             Some(Message::CursorMoved { window, position })
         }
+        iced::Event::Mouse(iced::mouse::Event::CursorLeft) => Some(Message::CursorLeft { window }),
         iced::Event::Mouse(iced::mouse::Event::ButtonPressed(button)) => {
             Some(Message::PanelPointerPressed {
                 window,

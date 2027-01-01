@@ -40,6 +40,11 @@ terminal = "foot"
 max_results = 12
 fuzzy = true
 
+# Плавные переходы интерфейса (панель, рабочий стол, лаунчер).
+# false — мгновенные переключения без кадров анимации.
+[ui]
+animations = true
+
 [notifications]
 timeout_ms = 5000
 dnd = false
