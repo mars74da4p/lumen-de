@@ -11,7 +11,7 @@
 | Phase 2 — Window ops | завершена: задачи, закреплённые приложения, столы, батарея, звук, сеть, MPRIS «сейчас играет», зоны виджетов, обои и рабочий стол готовы |
 | Phase 3 — Launcher | завершена: меню «Пуск» Windows 10, `.desktop`-каталог, fuzzy-поиск, история, плитки с папками, drag&drop, переименование, скроллбар, меню питания, backdrop и single-instance |
 | Workspace | 12 крейтов собираются, 146 тестов проходят |
-| CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), зелёный (run `52973824824` на `6e32ad7`) |
+| CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), зелёный (run `53144739267` на `6f87255`) |
 | Публичный репозиторий | https://github.com/mars74da4p/lumen-de |
 
 ## Что уже работает
@@ -1007,6 +1007,10 @@ release `lumen-panel` ≈ 6.8 МиБ; тесты — 88.
   Release-бинарники в `target/release` пересобраны, свежий
   `lumen-launcher` установлен в `~/.local/bin/lumen-launcher` (6.2 МиБ);
   пользовательские конфиги не менялись.
+- **Коммиты:** `b68fc70` (`fix(launcher): clip scroll views and animate power
+  flyout`), `788ec78` (`fix(session): ignore duplicate session launches`),
+  `6f87255` (`docs: describe smooth launcher and session lock`); CI run
+  `53144739267` — success.
 
 ## Как продолжать работу
 
