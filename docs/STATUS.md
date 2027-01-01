@@ -10,7 +10,7 @@
 | Phase 1 — Panel POC | завершена: POC, multi-output, fractional scale, 30-мин soak пройден |
 | Phase 2 — Window ops | завершена: задачи, закреплённые приложения, столы, батарея, звук, сеть, MPRIS «сейчас играет», зоны виджетов, обои и рабочий стол готовы |
 | Phase 3 — Launcher | завершена: меню «Пуск» Windows 10, `.desktop`-каталог, fuzzy-поиск, история, плитки с папками, drag&drop, переименование, скроллбар, меню питания, backdrop и single-instance |
-| Workspace | 12 крейтов собираются, 146 тестов проходят |
+| Workspace | 12 крейтов собираются, 148 тестов проходят |
 | CI | `.github/workflows/ci.yml` (fmt + clippy + test + release), зелёный (run `53144739267` на `6f87255`) |
 | Публичный репозиторий | https://github.com/mars74da4p/lumen-de |
 
@@ -18,8 +18,8 @@
 
 - `cargo fmt --all -- --check` — без замечаний.
 - `cargo clippy --workspace --all-targets -- -D warnings` — без предупреждений.
-- `cargo test --workspace` — 146 тестов: `lumen-apps` (16), `lumen-common` (3),
-  `lumen-config` (8), `lumen-desktop` (15), `lumen-launcher` (52),
+- `cargo test --workspace` — 148 тестов: `lumen-apps` (16), `lumen-common` (3),
+  `lumen-config` (8), `lumen-desktop` (15), `lumen-launcher` (54),
   `lumen-panel` (36), `lumen-session` (9), `lumen-wallpaper` (7).
 - `cargo build --release --workspace` — собирается; release-бинарники:
   `lumen-panel` ≈ 7.1 МиБ, `lumen-wallpaper` ≈ 5.9 МиБ, `lumen-desktop` ≈ 5.3 МиБ
@@ -101,9 +101,11 @@
   (`renderer.with_layer`), поэтому последний элемент списка при максимальной
   прокрутке виден целиком и не уходит под панель; зона плиток прокручивается
   попиксельно. Колесо и клавиатура плавно подводят позицию к цели
-  (экспоненциальное сглаживание, `SCROLL_STIFFNESS = 18`), ползунок скроллбара
-  двигает позицию напрямую; подписка на кадры 16 мс включается только на время
-  анимации и отключается в покое (idle CPU не растёт).
+  (экспоненциальное сглаживание, `SCROLL_STIFFNESS = 18`); ползунок и трек
+  скроллбара тоже плавно подводят позицию плиток; подписка на кадры 16 мс
+  включается только на время анимации и отключается в покое (idle CPU не растёт).
+  Меню при открытии плавно выезжает снизу из-за панели задач (слайд 24 px,
+  `ease_out_cubic`, 180 мс).
 - Меню питания лаунчера: «Спящий режим», «Завершение работы» и «Перезагрузка»
   выполняются через `systemctl --no-block --no-ask-password suspend|poweroff|reboot`
   (у `loginctl` нет этих глаголов), «Выход из системы» — `labwc --exit`. Команда
@@ -186,7 +188,7 @@ release `lumen-panel` ≈ 6.8 МиБ; тесты — 88.
 | `lumen-panel` | layer-shell панель в стиле Windows 10 (знак Lumen, часы/дата, задачи с иконками приложений только активного рабочего стола, контекстное меню задачи «Свернуть/Развернуть/Восстановить/Закрыть» и закрепление приложений в `pinned.toml` с hot reload, перетаскивание закреплённых и запущенных кнопок для смены порядка, рабочие столы, сеть/звук/батарея с зелёной молнией при зарядке, MPRIS-индикатор «сейчас играет» с `PlayPause` по клику, зоны `[panel.widgets]`), панель на каждом выходе (`daemon` + `StartMode::AllScreens`), fractional scale, `--config`/`--check-config`, inotify hot reload + `SIGUSR1`, `lumen-launcher` по клику с reaper-потоком, задачи `wlr-foreign-toplevel-management` (клик — активация/сворачивание), столы `ext-workspace-v1` (клик — переключение), статус через UPower/NetworkManager/PipeWire (`zbus`, `wpctl`/`pactl`), MPRIS через `zbus` |
 | `lumen-wallpaper` | обои на `Layer::Background` каждого выхода: PNG/JPEG (fill/fit/stretch) или цвет из `[wallpaper]`, hot reload + `SIGUSR1`, click-through, fallback на цвет при ошибке картинки |
 | `lumen-desktop` | иконки `.desktop` из `XDG_DESKTOP_DIR` на прозрачном `Layer::Bottom` (ARGB8888 через `layershellev`), колоночная сетка, hover/выделение, двойной клик — запуск, drag иконок и групп с `desktop.toml`, drag на панель — закрепление в `pinned.toml`, резинка выделения с живым предпросмотром, собственные меню рабочего стола и иконок, hot reload + `SIGUSR1` |
-| `lumen-launcher` | меню «Пуск» в стиле Windows 10 (656×639, рейка 48 px, поиск, алфавитный список с секциями, сетка medium-плиток 3×6 из закреплённых/избранных/недавних с промежутком 8 px справа от третьей колонки, папки и `launcher-tiles.toml`, drag&drop из списка и плиток, перестановка и извлечение приложений в открытой папке, inline-переименование папки, отдельный скроллбар и колесо над плитками, плавная прокрутка списка и плиток с настоящей обрезкой по вьюпорту, встроенное меню питания с лёгкой анимацией появления, командами `systemctl` и показом ошибки, hover/выделение), каталог `.desktop` из XDG с `NoDisplay`/`Hidden`/`OnlyShowIn`/`NotShowIn` и локализацией, fuzzy-поиск с debounce 55 мс, история запусков, `--dmenu`/`--query`/`--check-config`, `KeyboardInteractivity::Exclusive`, прозрачный ARGB8888 backdrop на `Layer::Top` для клика вне, single-instance сокет-переключатель по `$XDG_RUNTIME_DIR/lumen-launcher.sock` |
+| `lumen-launcher` | меню «Пуск» в стиле Windows 10 (656×639, рейка 48 px, поиск, алфавитный список с секциями, сетка medium-плиток 3×6 из закреплённых/избранных/недавних с промежутком 8 px справа от третьей колонки, папки и `launcher-tiles.toml`, drag&drop из списка и плиток, перестановка и извлечение приложений в открытой папке, inline-переименование папки, отдельный скроллбар и колесо над плитками, плавная прокрутка списка и плиток с настоящей обрезкой по вьюпорту, выезд меню при открытии, встроенное меню питания с лёгкой анимацией появления, командами `systemctl` и показом ошибки, hover/выделение), каталог `.desktop` из XDG с `NoDisplay`/`Hidden`/`OnlyShowIn`/`NotShowIn` и локализацией, fuzzy-поиск с debounce 55 мс, история запусков, `--dmenu`/`--query`/`--check-config`, `KeyboardInteractivity::Exclusive`, прозрачный ARGB8888 backdrop на `Layer::Top` для клика вне, single-instance сокет-переключатель по `$XDG_RUNTIME_DIR/lumen-launcher.sock` |
 | `lumen-notifyd` | заглушка, Phase 4 |
 | `lumen-osd` | заглушка, Phase 4 |
 | `lumen-settings` | заглушка, Phase 6 |
@@ -1011,6 +1013,39 @@ release `lumen-panel` ≈ 6.8 МиБ; тесты — 88.
   flyout`), `788ec78` (`fix(session): ignore duplicate session launches`),
   `6f87255` (`docs: describe smooth launcher and session lock`); CI run
   `53144739267` — success.
+
+### 2027-01-01 — Плавность плиток, выдвижение меню и будущие настройки
+
+- **Плитки.** Прокрутка сетки плиток использует то же экспоненциальное
+  сглаживание, что и список (`tile_scroll`/`tile_scroll_target`, `approach`,
+  `SCROLL_STIFFNESS = 18`); теперь это покрыто отдельным тестом
+  `tile_smooth_scroll_advances_gradually_and_stops_at_rest`. Ползунок и клик по
+  треку скроллбара тоже плавно подводят позицию (`scroll_from_thumb` меняет
+  цель, а не текущее значение); тест
+  `scrollbar_track_jumps_and_drag_moves_tile_scroll` проверяет доведение до цели.
+- **Выдвижение меню.** При открытии лаунчер плавно выезжает снизу из-за панели
+  задач: `open_reveal` (0→1, `OPEN_REVEAL_DURATION = 0.18` с,
+  `OPEN_SLIDE = 24` px, `ease_out_cubic`) сдвигает панель вниз через
+  `ScrollClip` с отрицательным смещением, поверхность обрезает нижний край.
+  Анимация стартует по `WindowOpened` (после маппинга поверхности) на том же
+  условном `AnimationTick` 16 мс и отключается в покое; тик считает `dt` по
+  времени обработки, поэтому очередь тиков после подвисания не перематывает
+  анимацию разом; тест `open_slide_animates_and_stops_at_rest`.
+- **Будущие настройки.** В `ROADMAP.md` (Phase 6), `README.md`,
+  `docs/ARCHITECTURE.md` и `GUIDE.txt` зафиксировано, что скорость плавной
+  прокрутки, длительность и амплитуда выдвижения меню и меню питания станут
+  настраиваемыми в `lumen-settings` — с профилем «производительность» (меньше
+  анимаций) и «красота» (более выразительные переходы). Сейчас это константы
+  в `crates/lumen-launcher/src/app.rs`.
+- **Проверки.** `./scripts/check.sh` зелёный (fmt, clippy `-D warnings`, 148
+  тестов: apps 16, common 3, config 8, desktop 15, launcher 54, panel 36,
+  session 9, wallpaper 7). `cargo build --release --workspace -j 1` прошёл;
+  после финальной правки анимации пересобран `cargo build --release -p
+  lumen-launcher -j 1`, свежий `lumen-launcher` установлен в
+  `~/.local/bin/lumen-launcher` (6.2 МиБ). Во вложенном headless labwc на
+  release-бинарнике подтверждён выезд меню (смещение 24→13→5→0 px по кадрам)
+  и плавная прокрутка плиток с плавным скроллбаром; тестовый labwc остановлен,
+  живая сессия и пользовательские конфиги не тронуты.
 
 ## Как продолжать работу
 
